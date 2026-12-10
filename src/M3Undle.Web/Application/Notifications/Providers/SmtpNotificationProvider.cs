@@ -45,7 +45,7 @@ public sealed class SmtpNotificationProvider(
         client.Timeout = ConnectTimeoutMilliseconds;
         var progress = new DataPhaseProgress();
         string? serverReply = null;
-        client.MessageSent += (_, e) => serverReply = e.Response;
+        client.MessageSent += (_, e) => serverReply = e.ResponseText;
 
         try
         {
