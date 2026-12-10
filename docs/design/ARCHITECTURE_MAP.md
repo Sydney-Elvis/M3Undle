@@ -20,7 +20,7 @@ A single unified process (`M3Undle.Web`) provides:
 - Snapshot: atomic published output for a profile (M3U + XMLTV + channel index JSON). Staged then promoted to active.
 - Observability: service-owned metrics, health, and diagnostics surfaces for operators. Prometheus scrapes use `/metrics`; probes use `/livez`, `/readyz`, and `/healthz`; deep JSON diagnostics use `/api/admin/diagnostics/*`.
 
-## Key Alpha Requirements
+## Key Requirements
 
 These constraints held for Alpha 1 (pass-through) and continue to apply in current releases unless noted:
 
@@ -32,7 +32,7 @@ These constraints held for Alpha 1 (pass-through) and continue to apply in curre
 - Snapshot build: `SnapshotBuilder` fetches the provider playlist, parses it in memory, and writes the resulting channel and group data to `provider_channels` and `provider_groups` via `SyncProviderChannelsAsync`. It also syncs pending channel reviews and custom group membership before building the output files. The in-memory parse result (`ParsedProviderChannel`) drives the sync — raw provider URLs are not stored in the DB.
 - Profile auto-creation: importing a provider automatically creates a profile with the same name, making the provider immediately functional without manual steps.
 
-## Alpha Client Contract
+## Client Contract
 - Playlist includes `url-tvg` pointing at this service's `/xmltv/m3undle.xml` endpoint.
 - All stream URLs in the playlist point to this service's `/stream/<streamKey>` endpoint.
 - Clients do not consume raw provider URLs.

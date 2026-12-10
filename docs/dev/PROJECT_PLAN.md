@@ -26,7 +26,8 @@ Primary published endpoints:
 - Alpha 5: complete — active profile switching, lineup status, channel review queue, dynamic groups, downstream integrations, HLS browser playback
 - Alpha 6: complete — per-provider gateway/VPN routing, Xtream auto-detection, system event badge, observability endpoints, provider expiry
 - Alpha 7: complete — adaptive stream recovery, channel health tracking (Stable/Cautious/Unstable), relay policy (auto/on/off), stream monitor improvements, HDHR page, About page, interface polish
-- Beta: in progress — hardening, security review, performance validation, and release polish
+- Beta: complete — hardening, backup/restore, documentation site, administrator notifications, and channel mapping protection (beta.1 – beta.11)
+- v1.0.0: released — first stable release
 
 ## Release Milestones
 
@@ -136,7 +137,7 @@ Status: Complete.
 ### Alpha 4 — Stream Proxy, DVR Integration & EPG
 Goal: Native shared stream proxy, HDHomeRun compatibility, and stronger guide-source handling.
 
-Status: Complete. All checklist items passed. End-to-end Jellyfin/NextPVR client validation moved to Beta — see BETA_VALIDATION_CHECKLIST.md.
+Status: Complete. All checklist items passed. End-to-end Jellyfin/NextPVR client validation moved to Beta — see RELEASE_VALIDATION_CHECKLIST.md.
 
 #### Stream Proxy (Shared Live Streaming)
 - [x] Native .NET MPEG-TS shared stream proxy — no FFmpeg required
@@ -234,14 +235,14 @@ Status: Complete.
 ### Beta — Hardening & Release Prep
 Goal: No major feature additions beyond gaps identified during alpha — functionality an existing v1 feature needs in order to work safely or as documented. Stabilize, validate, and document.
 
-Status: In progress.
+Status: Complete — shipped as v1.0.0. Items left unchecked below were not closed out as discrete gates before release; any remaining work is tracked in GitHub Issues.
 
 - [ ] Security review
 - [x] Backup / restore — delivered in beta.7; portable encrypted backup, validation, upload/download, clean-install restore, rollback protection, weekly scheduling, and headless restore
 - [ ] Performance validation for large providers
 - [ ] Bug fixes and polish
 - [x] Documentation site launched — delivered in beta.7 with getting started, guides, client notes, troubleshooting, concepts, and a simplified repository README
-- [~] Ad hoc client validation — Jellyfin and NextPVR remain available on srv2 for release/development checks but are not an automated Beta gate (see [BETA_VALIDATION_CHECKLIST.md](BETA_VALIDATION_CHECKLIST.md))
+- [~] Ad hoc client validation — Jellyfin and NextPVR remain available on srv2 for release/development checks but are not an automated release gate (see [RELEASE_VALIDATION_CHECKLIST.md](RELEASE_VALIDATION_CHECKLIST.md))
 - [x] Administrator notifications — delivered in beta.11; Matrix and SMTP email alerts for 12 notification rows, chosen per notification on Settings → Notifications (see [NOTIFICATIONS.md](../design/NOTIFICATIONS.md)). This is a **new capability**, not a gap in an existing v1 feature, so it sits outside the Beta scope defined above; it shipped in Beta by explicit maintainer decision. It also corrects EPG health evidence (a cadence-skipped cache read no longer counts as a successful check), which is a bug fix in its own right
 - [x] Channel mapping protection — delivered in beta.11; URL-independent channel identity, reference-aware retention, held incomplete provider fetches, and last-known-good snapshot retention, after a provider URL change wiped a production instance's mappings
 - [x] Movies & Series catalog browse — read-only category list, title search, and item detail/artwork for Xtream VOD/series content (Catalog page under Channels). Per-category include/exclude filtering was started and then removed before 1.0: category names are genre-style on large catalogs, so exclusion removes little, and VOD/series selection is expected to be redesigned as part of multi-profile work. The provider-level Movies/Series switches remain the only publish control. The unused `profile_catalog_group_filters` table is retained — see [DB_SCHEMA.md](../design/DB_SCHEMA.md) and [PROJECT_BOUNDARIES.md](PROJECT_BOUNDARIES.md).

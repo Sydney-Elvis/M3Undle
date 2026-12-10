@@ -18,13 +18,6 @@ M3Undle is a self-hosted IPTV lineup manager and proxy for large M3U, XMLTV, Xtr
 
 ![M3Undle dashboard showing system status, active profile, published channel counts, and output URLs](docs/user/images/readme-dashboard.png)
 
-> [!IMPORTANT]
-> **Beta Status**
->
-> M3Undle has completed all alpha milestones and is now in beta. The core workflow is fully implemented: streaming is hardened with shared-stream support, adaptive stream health tracking, and relay policy for unstable providers. Observability, Xtream detection, HDHomeRun integration, and interface polish are all in place.
->
-> Beta focuses on broader DVR client validation, documentation, and final hardening before a stable release. It is suitable for real LAN use, but expect provider- and client-specific edge cases to surface during testing.
-
 ## Quick start
 
 ```bash
@@ -36,7 +29,7 @@ Create `compose.yaml`:
 ```yaml
 services:
   m3undle:
-    image: ghcr.io/sydney-elvis/m3undle:beta
+    image: ghcr.io/sydney-elvis/m3undle:latest
     container_name: m3undle
     ports:
       - "5004:5004"
@@ -112,9 +105,9 @@ M3Undle is designed for self-hosted use on a trusted network. For first-run test
 
 You are responsible for the sources you configure and for following the terms that apply to them.
 
-## Roadmap
+## Releases
 
-All alpha milestones are complete; M3Undle is in beta, focused on DVR client validation, documentation, and hardening ahead of a release candidate and v1.0.0. See [CHANGELOG.md](CHANGELOG.md) for release history.
+See [CHANGELOG.md](CHANGELOG.md) for release history and upgrade notes. Bug reports and feature requests are tracked in [GitHub Issues](https://github.com/Sydney-Elvis/M3Undle/issues).
 
 ## Support
 

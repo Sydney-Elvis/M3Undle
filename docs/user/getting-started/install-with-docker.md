@@ -31,7 +31,7 @@ Create `compose.yaml`:
 ```yaml
 services:
   m3undle:
-    image: ghcr.io/sydney-elvis/m3undle:beta
+    image: ghcr.io/sydney-elvis/m3undle:latest
     container_name: m3undle
     ports:
       - "5004:5004"
@@ -131,9 +131,10 @@ If M3Undle logs `config.yaml not found` after startup, double-check that the hos
 
 | Tag | Tracks |
 |---|---|
-| `beta` | Latest beta build — moves forward as new builds are published |
-| `v1.0.0-beta.1` (or any specific version) | Exact, immutable version — pin to this for full control over updates |
-| `latest` | Not published yet. Introduced no earlier than the release-candidate track. Pulling it during alpha/beta returns "image not found." |
+| `latest` | Latest stable release — moves forward as new stable versions are published |
+| `v1.0.0` (or any specific version) | Exact, immutable version — pin to this for full control over updates |
+
+Pre-release builds (`alpha`, `beta`, `rc`) may be published ahead of a future release. They are not recommended for normal use, and a `beta` tag no longer receives updates after v1.0.0 — if you were running `:beta`, switch to `:latest`.
 
 ## Updating
 

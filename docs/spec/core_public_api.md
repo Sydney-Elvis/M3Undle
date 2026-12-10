@@ -54,7 +54,7 @@ The CLI owns the command fetch/write adapters. They live in the separate `m3undl
 - Patch releases must not break public API.
 - Minor releases may add public APIs but must remain backwards compatible.
 - Major releases are required for intentional breaking public API changes after the first stable package.
-- During alpha, reduce accidental surface before enabling package validation against an accepted baseline.
+- Reduce accidental public surface before enabling package validation against an accepted baseline.
 - `CoreException` and `ExitCodes` are retained for existing adapter compatibility. New Core APIs should prefer product-neutral failures and let adapters map those failures to product-specific exit codes where practical.
 
 ## Validation Expectations

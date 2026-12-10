@@ -12,8 +12,8 @@ None of the files below are part of the public documentation site. They live her
 
 ## Project status and process
 
-- [PROJECT_PLAN.md](PROJECT_PLAN.md) — the canonical release roadmap: per-alpha feature checklists, current Beta status and open items
-- [BETA_VALIDATION_CHECKLIST.md](BETA_VALIDATION_CHECKLIST.md) — the current, still-in-progress Beta sign-off gate (detailed test steps live in `m3undle-lab/docs/SRV2_CLIENT_CHECKLIST.md`)
+- [PROJECT_PLAN.md](PROJECT_PLAN.md) — the canonical release roadmap: per-alpha feature checklists, release status and open items
+- [RELEASE_VALIDATION_CHECKLIST.md](RELEASE_VALIDATION_CHECKLIST.md) — the release sign-off record (detailed test steps live in `m3undle-lab/docs/SRV2_CLIENT_CHECKLIST.md`)
 
 ## Design and architecture
 

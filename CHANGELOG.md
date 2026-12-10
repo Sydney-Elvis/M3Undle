@@ -4,6 +4,34 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 
 ---
 
+## [v1.0.0] — 2026-12-10
+
+First stable release. Everything that shipped across alpha and beta is now the supported v1 feature set; this release also removes a leftover API endpoint that promised behavior that no longer exists and fixes Xtream series episode numbering.
+
+### Upgrade notes
+
+- **If you run the `:beta` image tag, switch to `:latest`** (or pin `:v1.0.0`). The `beta` tag will not receive updates after this release. Database migrations run automatically on startup, and no new migration is required relative to beta.11.
+- **Removed `PATCH /profiles/{id}/catalog-groups/{groupId}`.** Per-category Movies/Series include/exclude was pulled back during beta, and this endpoint accepted decisions but silently did nothing. The catalog group listing response no longer includes `decision` or `isNew`. The provider-level Movies and Series switches remain the only publish control for VOD/series content: enabling Movies or Series publishes every provider category. The unused `profile_catalog_group_filters` table is retained, since migrations are append-only, and existing rows never affect published output
+
+### Fixed
+
+- Xtream series episodes were not numbered correctly when a panel returned its season list as a JSON array instead of an object keyed by season number (PHP panels do this when seasons are numbered consecutively from 0)
+
+### Changed
+
+- Build and CI use the .NET 11 SDK; the application still targets .NET 10
+- Updated NuGet dependencies, including MailKit 5 for SMTP notifications and the latest ASP.NET Core Identity EF Core package
+- Documentation site asks for consent before loading Google Analytics and has a new privacy page; the Docker, README and contributor docs no longer describe M3Undle as a beta
+
+**Container images**
+
+```text
+ghcr.io/sydney-elvis/m3undle:v1.0.0
+ghcr.io/sydney-elvis/m3undle:latest
+```
+
+---
+
 ## [v1.0.0-beta.11] — 2026-10-07
 
 Administrator notifications by Matrix and email, a fix for channel mappings being lost when a provider goes offline or changes its URL, and a fix to how EPG health is measured.

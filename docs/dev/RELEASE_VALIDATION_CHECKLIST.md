@@ -1,4 +1,4 @@
-# Beta Validation Checklist
+# Release Validation Checklist
 
 > **This is a release-validation record, not a test procedure.**
 > The automated srv1 release gate is run manually during major-release
@@ -36,7 +36,7 @@ These items are not client-specific and are not covered by the srv2 lab checklis
 ## Ad Hoc Client Validation
 
 These checks are retained for targeted compatibility work when a change affects
-a client-facing surface. They are not an automated or mandatory Beta milestone.
+a client-facing surface. They are not an automated or mandatory release gate.
 
 ### Jellyfin
 - [ ] M3U mode — setup, playback, EPG, channel overrides

@@ -35,4 +35,4 @@ Thanks for your interest in contributing to M3Undle.
 
 This project is currently evolving quickly. Not all contributions may be accepted, especially large or architectural changes.
 
-M3Undle is currently in beta, which is scoped to bug fixes, security and stability hardening, documentation, and gaps identified during alpha — functionality an existing v1 feature needs in order to work safely or as documented (for example, backup/restore) — rather than new capabilities. Open an issue first if you want to propose something larger.
+M3Undle v1.0 is released. Current work is scoped to bug fixes, security and stability hardening, documentation, and gaps in existing features — functionality an existing feature needs in order to work safely or as documented (for example, backup/restore) — rather than new capabilities. Open an issue first if you want to propose something larger.

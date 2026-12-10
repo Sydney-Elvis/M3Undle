@@ -9,7 +9,7 @@ The quick start bind-mounts `./config` so configuration files are easy to inspec
 ```yaml
 services:
   m3undle:
-    image: ghcr.io/sydney-elvis/m3undle:beta
+    image: ghcr.io/sydney-elvis/m3undle:latest
     volumes:
       - m3undle_config:/config
       - m3undle_data:/data
@@ -43,11 +43,10 @@ See [Browser Playback](../guides/browser-playback.md) for how to size the `/data
 
 | Tag | Tracks | Notes |
 |---|---|---|
-| `v1.0.0-beta.1` (or any specific version) | Exact, immutable version | Pin to this for full control over updates |
-| `beta` | Latest beta build | Moves forward as new beta builds are published |
-| `latest` | Latest **stable** release | Not published until v1.0.0 — do not use during pre-release; pulling it returns "image not found" |
+| `latest` | Latest **stable** release | Moves forward as new stable versions are published |
+| `v1.0.0` (or any specific version) | Exact, immutable version | Pin to this for full control over updates |
 
-**Current phase:** beta — use the `beta` tag or pin to a specific version like `v1.0.0-beta.1`.
+Pre-release builds (`alpha`, `beta`, `rc`) may be published ahead of a future release and are not recommended for normal use. The `beta` tag no longer receives updates after v1.0.0 — if you were running `:beta`, switch to `:latest`.
 
 ## Updating
 

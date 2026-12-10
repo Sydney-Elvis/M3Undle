@@ -50,7 +50,7 @@ For auto-discovery to work identically to a real HDHomeRun, including from other
 ```yaml
 services:
   m3undle:
-    image: ghcr.io/sydney-elvis/m3undle:beta
+    image: ghcr.io/sydney-elvis/m3undle:latest
     network_mode: host
     environment:
       TZ: America/New_York

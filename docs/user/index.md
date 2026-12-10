@@ -6,9 +6,6 @@ M3Undle is a self-hosted IPTV lineup manager and proxy for large M3U, XMLTV, Xtr
 
 Works with clients such as NextPVR, Jellyfin, IPTVnator, IPTV Smarters, and other apps that consume M3U, XMLTV, Xtream, or HDHomeRun-compatible endpoints.
 
-!!! warning "Beta status"
-    M3Undle is in beta. The core workflow — streaming, HDHomeRun integration, observability, lineup management — is fully implemented. Beta focuses on broader DVR client validation, documentation, and final hardening before a stable release.
-
 ## Where to start
 
 - New to M3Undle? Follow the complete first-run path: **[understand the workflow](getting-started/what-it-does.md)**, **[install with Docker](getting-started/install-with-docker.md)**, **[add a provider](getting-started/add-first-provider.md)**, then **[build and publish a lineup](getting-started/create-first-lineup.md)**.
@@ -26,4 +23,4 @@ Works with clients such as NextPVR, Jellyfin, IPTVnator, IPTV Smarters, and othe
 
 ---
 
-*M3Undle is in beta and its documentation is actively expanding. Installation, lineup management, Jellyfin and HDHomeRun setup, security, monitoring, troubleshooting, and configuration reference are covered now; remaining pages are tracked in [issue #114](https://github.com/Sydney-Elvis/M3Undle/issues/114).*
+*Installation, lineup management, Jellyfin and HDHomeRun setup, security, monitoring, troubleshooting, and configuration reference are covered here. A few additional pages — such as other client guides and further troubleshooting topics — are still to come and are tracked in [issue #114](https://github.com/Sydney-Elvis/M3Undle/issues/114).*

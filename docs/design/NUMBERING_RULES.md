@@ -2,7 +2,7 @@
 
 ---
 
-## Current Implementation (Alpha 5)
+## Current Implementation
 
 Channel numbering is per-group with per-channel pin support and global conflict avoidance.
 
