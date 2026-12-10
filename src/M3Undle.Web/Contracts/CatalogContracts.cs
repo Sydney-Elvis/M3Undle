@@ -14,13 +14,6 @@ public sealed class CatalogGroupDto
     public bool ProviderEnabled { get; set; }
     public bool ProfileProviderEnabled { get; set; }
     public bool ContentTypeEnabled { get; set; }
-    public string Decision { get; set; } = "include";
-    public bool IsNew { get; set; }
-}
-
-public sealed class UpdateCatalogGroupDecisionRequest
-{
-    public string Decision { get; set; } = string.Empty;
 }
 
 public sealed class CatalogItemDto

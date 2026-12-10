@@ -43,7 +43,7 @@ If a provider doesn't return usable metadata, the page falls back to what was in
 ## What this page does not do
 
 - **It doesn't change what's published.** There's no Build Output step for catalog content — a provider's Movies/Series toggle controls the catalog output your Xtream-compatible clients see. Category and title browsing here is inspection only.
-- **It doesn't support per-category or per-title filtering.** You can't exclude one Movies or Series category while keeping others; the only lever today is the provider-level Movies/Series toggle.
+- **It doesn't support per-category or per-title filtering.** You can't exclude one Movies or Series category while keeping others; the only lever today is the provider-level Movies/Series toggle. Turning Movies on publishes every category the provider offers, including any adult categories, so leave it off for a provider if that library is shared with children.
 - **It doesn't play content.** This is a browse and metadata surface, not a player.
 
 ## Where to go next

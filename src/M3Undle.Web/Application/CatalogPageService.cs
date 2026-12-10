@@ -11,7 +11,6 @@ namespace M3Undle.Web.Application;
 
 public sealed class CatalogPageService(
     IServiceScopeFactory scopeFactory,
-    AppEventBus eventBus,
     IHttpClientFactory? httpClientFactory = null,
     SecretEncryptionService? secretEncryption = null)
 {
@@ -57,12 +56,6 @@ public sealed class CatalogPageService(
                     ContentTypeEnabled = group.ContentType == "vod"
                         ? link.Provider.IncludeVod
                         : link.Provider.IncludeSeries,
-                    Decision = group.ProfileCatalogGroupFilters
-                        .Where(filter => filter.ProfileId == profileId)
-                        .Select(filter => filter.Decision)
-                        .FirstOrDefault() ?? LineupReviewSemantics.GroupDecisionInclude,
-                    IsNew = group.ProfileCatalogGroupFilters
-                        .Any(filter => filter.ProfileId == profileId && filter.IsNew),
                 })
             .OrderBy(x => x.Name)
             .ThenBy(x => x.ProviderName)
@@ -528,56 +521,5 @@ public sealed class CatalogPageService(
         return value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var numeric)
             ? numeric
             : int.TryParse(value.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out numeric) ? numeric : 0;
-    }
-
-    public async Task<bool> UpdateDecisionAsync(
-        string profileId,
-        string providerGroupId,
-        string decision,
-        CancellationToken cancellationToken)
-    {
-        if (decision is not (LineupReviewSemantics.GroupDecisionInclude or LineupReviewSemantics.GroupDecisionExclude))
-            return false;
-
-        await using var scope = scopeFactory.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-
-        var validGroup = await db.ProviderGroups
-            .AsNoTracking()
-            .AnyAsync(group => group.ProviderGroupId == providerGroupId
-                               && (group.ContentType == "vod" || group.ContentType == "series")
-                               && group.Provider.ProfileProviders.Any(link => link.ProfileId == profileId),
-                cancellationToken);
-        if (!validGroup)
-            return false;
-
-        var filter = await db.ProfileCatalogGroupFilters
-            .SingleOrDefaultAsync(x => x.ProfileId == profileId && x.ProviderGroupId == providerGroupId,
-                cancellationToken);
-        var now = DateTime.UtcNow;
-        if (filter is null)
-        {
-            filter = new ProfileCatalogGroupFilter
-            {
-                ProfileCatalogGroupFilterId = Guid.NewGuid().ToString(),
-                ProfileId = profileId,
-                ProviderGroupId = providerGroupId,
-                Decision = decision,
-                IsNew = false,
-                CreatedUtc = now,
-                UpdatedUtc = now,
-            };
-            db.ProfileCatalogGroupFilters.Add(filter);
-        }
-        else
-        {
-            filter.Decision = decision;
-            filter.IsNew = false;
-            filter.UpdatedUtc = now;
-        }
-
-        await db.SaveChangesAsync(cancellationToken);
-        eventBus.Publish(AppEventKind.GroupFiltersChanged);
-        return true;
     }
 }

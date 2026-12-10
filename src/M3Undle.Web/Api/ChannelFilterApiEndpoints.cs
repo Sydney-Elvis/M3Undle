@@ -19,7 +19,6 @@ public static class ChannelFilterApiEndpoints
         profiles.MapGet("/active", GetActiveProfileAsync).WithSummary("Get active profile");
         profiles.MapGet("/{profileId}/group-filters", ListGroupFiltersAsync).WithSummary("List group filters");
         profiles.MapGet("/{profileId}/catalog-groups", ListCatalogGroupsAsync).WithSummary("List catalog groups");
-        profiles.MapPatch("/{profileId}/catalog-groups/{providerGroupId}", UpdateCatalogGroupDecisionAsync).WithSummary("Update a catalog group decision");
         profiles.MapGet("/{profileId}/catalog-groups/{providerGroupId}/items", ListCatalogItemsAsync).WithSummary("Browse catalog group titles");
         profiles.MapGet("/{profileId}/catalog-items/search", SearchCatalogItemsAsync).WithSummary("Search catalog titles across groups");
         profiles.MapGet("/{profileId}/catalog-items/{catalogItemId}", GetCatalogItemAsync).WithSummary("Inspect a catalog title");
@@ -75,24 +74,6 @@ public static class ChannelFilterApiEndpoints
     {
         var groups = await catalogPageService.ListGroupsAsync(profileId, cancellationToken);
         return TypedResults.Ok(groups);
-    }
-
-    private static async Task<Results<NoContent, BadRequest<string>, NotFound>> UpdateCatalogGroupDecisionAsync(
-        string profileId,
-        string providerGroupId,
-        UpdateCatalogGroupDecisionRequest request,
-        CatalogPageService catalogPageService,
-        CancellationToken cancellationToken)
-    {
-        if (request.Decision is not (LineupReviewSemantics.GroupDecisionInclude or LineupReviewSemantics.GroupDecisionExclude))
-            return TypedResults.BadRequest("Decision must be 'include' or 'exclude'.");
-
-        var updated = await catalogPageService.UpdateDecisionAsync(
-            profileId,
-            providerGroupId,
-            request.Decision,
-            cancellationToken);
-        return updated ? TypedResults.NoContent() : TypedResults.NotFound();
     }
 
     private static async Task<Results<Ok<CatalogItemsResponse>, NotFound>> ListCatalogItemsAsync(

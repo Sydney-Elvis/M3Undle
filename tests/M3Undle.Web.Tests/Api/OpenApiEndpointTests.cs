@@ -72,10 +72,9 @@ public sealed class OpenApiEndpointTests
             paths.TryGetProperty("/api/v1/profiles/{profileId}/catalog-groups", out var catalogGroupsPath)
             && catalogGroupsPath.TryGetProperty("get", out _),
             "Expected catalog group listing in management OpenAPI.");
-        Assert.IsTrue(
-            paths.TryGetProperty("/api/v1/profiles/{profileId}/catalog-groups/{providerGroupId}", out var catalogDecisionPath)
-            && catalogDecisionPath.TryGetProperty("patch", out _),
-            "Expected catalog group decision updates in management OpenAPI.");
+        Assert.IsFalse(
+            paths.TryGetProperty("/api/v1/profiles/{profileId}/catalog-groups/{providerGroupId}", out _),
+            "Catalog group decisions were removed; the route must not be advertised.");
         Assert.IsTrue(
             paths.TryGetProperty("/api/v1/profiles/{profileId}/catalog-groups/{providerGroupId}/items", out var catalogItemsPath)
             && catalogItemsPath.TryGetProperty("get", out _),
