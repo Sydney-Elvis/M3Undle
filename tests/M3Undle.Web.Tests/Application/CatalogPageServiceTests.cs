@@ -81,41 +81,6 @@ public sealed class CatalogPageServiceTests
     }
 
     [TestMethod]
-    public async Task UpdateDecisionAsync_PersistsProfileScopedCatalogExclusion()
-    {
-        await using var fixture = await CatalogFixture.CreateAsync();
-        var now = DateTime.UtcNow;
-
-        await using (var db = fixture.CreateDbContext())
-        {
-            db.Profiles.Add(CreateProfile("profile-1", "Primary", active: true));
-            db.Providers.Add(CreateProvider("provider-1", "Linked", includeVod: true, includeSeries: true));
-            db.ProfileProviders.Add(new ProfileProvider
-            {
-                ProfileId = "profile-1",
-                ProviderId = "provider-1",
-                Enabled = true,
-            });
-            db.ProviderGroups.Add(CreateGroup(
-                "series-active", "provider-1", "Reality", "series", active: true, count: 27, now));
-            await db.SaveChangesAsync();
-        }
-
-        var service = CreateService(fixture);
-        Assert.IsTrue(await service.UpdateDecisionAsync(
-            "profile-1", "series-active", "exclude", CancellationToken.None));
-
-        var groups = await service.ListGroupsAsync("profile-1", CancellationToken.None);
-        Assert.AreEqual("exclude", groups.Single().Decision);
-
-        await using var verify = fixture.CreateDbContext();
-        var filter = await verify.ProfileCatalogGroupFilters.SingleAsync();
-        Assert.AreEqual("profile-1", filter.ProfileId);
-        Assert.AreEqual("series-active", filter.ProviderGroupId);
-        Assert.IsFalse(filter.IsNew);
-    }
-
-    [TestMethod]
     public async Task GetItemsAsync_SearchesAndPagesTitlesWithoutExposingProviderKeys()
     {
         await using var fixture = await CatalogFixture.CreateAsync();
@@ -338,12 +303,11 @@ public sealed class CatalogPageServiceTests
     }
 
     private static CatalogPageService CreateService(CatalogFixture fixture) =>
-        new(fixture.Services.GetRequiredService<IServiceScopeFactory>(), new AppEventBus());
+        new(fixture.Services.GetRequiredService<IServiceScopeFactory>());
 
     private static CatalogPageService CreateService(
         CatalogFixture fixture, HttpMessageHandler handler, SecretEncryptionService encryption) =>
         new(fixture.Services.GetRequiredService<IServiceScopeFactory>(),
-            new AppEventBus(),
             new FakeHttpClientFactory(handler),
             encryption);
 

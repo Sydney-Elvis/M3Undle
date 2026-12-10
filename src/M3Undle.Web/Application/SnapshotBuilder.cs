@@ -1024,8 +1024,7 @@ public sealed class SnapshotBuilder(
         IReadOnlyDictionary<string, Dictionary<string, ChannelOverride>> channelOverridesByFilterId,
         bool includeVod,
         bool includeSeries,
-        string? providerId = null,
-        IReadOnlySet<ProviderGroupKey>? excludedCatalogGroups = null)
+        string? providerId = null)
     {
         // No included live groups and no VOD/series passthrough enabled.
         if (includedGroups.Count == 0 && !includeVod && !includeSeries)
@@ -1045,8 +1044,7 @@ public sealed class SnapshotBuilder(
             var groupName = channel.GroupTitle;
             var hasGroup = !string.IsNullOrWhiteSpace(groupName);
 
-            // Catalog content bypasses live channel mapping. Provider type switches are the
-            // only gate while category exclusion is deferred.
+            // Catalog content bypasses live channel mapping. The provider-level Movies/Series switches are the only gate.
             if (contentType == "vod" || contentType == "series")
             {
                 if ((contentType == "vod" && !includeVod) || (contentType == "series" && !includeSeries))
@@ -2140,52 +2138,6 @@ public sealed class SnapshotBuilder(
             await db.SaveChangesAsync(cancellationToken);
             logger.LogInformation("Created {Count} new group filter(s) (auto-included) for profile {ProfileId}.", newFilters.Count, profileId);
         }
-    }
-
-    private async Task SyncCatalogGroupFiltersAsync(
-        string profileId,
-        string providerId,
-        bool markNewGroups,
-        CancellationToken cancellationToken)
-    {
-        var catalogGroupIds = await db.ProviderGroups
-            .AsNoTracking()
-            .Where(x => x.ProviderId == providerId
-                        && x.Active
-                        && (x.ContentType == "vod" || x.ContentType == "series"))
-            .Select(x => x.ProviderGroupId)
-            .ToListAsync(cancellationToken);
-
-        var existingFilterGroupIds = await db.ProfileCatalogGroupFilters
-            .AsNoTracking()
-            .Where(x => x.ProfileId == profileId)
-            .Select(x => x.ProviderGroupId)
-            .ToHashSetAsync(cancellationToken);
-
-        var now = DateTime.UtcNow;
-        var newFilters = catalogGroupIds
-            .Where(id => !existingFilterGroupIds.Contains(id))
-            .Select(id => new ProfileCatalogGroupFilter
-            {
-                ProfileCatalogGroupFilterId = Guid.NewGuid().ToString(),
-                ProfileId = profileId,
-                ProviderGroupId = id,
-                Decision = LineupReviewSemantics.GroupDecisionInclude,
-                IsNew = markNewGroups,
-                CreatedUtc = now,
-                UpdatedUtc = now,
-            })
-            .ToList();
-
-        if (newFilters.Count == 0)
-            return;
-
-        db.ProfileCatalogGroupFilters.AddRange(newFilters);
-        await db.SaveChangesAsync(cancellationToken);
-        logger.LogInformation(
-            "Created {Count} catalog group filter(s) (auto-included) for profile {ProfileId}.",
-            newFilters.Count,
-            profileId);
     }
 
     private async Task SyncPendingChannelReviewsAsync(

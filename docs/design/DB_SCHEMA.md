@@ -340,7 +340,9 @@ Indexes:
 ---
 
 ### profile_catalog_group_filters
-Per-profile category decisions for VOD and series. Kept separate from live group filters because
+**Reserved — unused.** Nothing writes or reads this table. Per-category VOD/series filtering was removed before 1.0, but the table is kept because migrations are append-only and databases from earlier betas may hold rows in it. Do not build on it without a new design; VOD/series selection is expected to be reworked with multi-profile support.
+
+Originally: per-profile category decisions for VOD and series, kept separate from live group filters because
 catalog categories have no channel-selection, numbering, EPG, or event-tracking behavior.
 - profile_catalog_group_filter_id (PK, TEXT, uuid)
 - profile_id (FK profiles)
