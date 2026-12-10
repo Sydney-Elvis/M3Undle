@@ -2,7 +2,7 @@
 
 ## Project Context
 
-- Runtime: .NET 10 (built with the .NET 11 SDK; projects target `net10.0`; ASP.NET Core and EF Core packages 10.0.11), C# 14 (the default for `net10.0`; `LangVersion` is not set)
+- Runtime: .NET 10 (built with the .NET 11 SDK; projects target `net10.0`; ASP.NET Core and EF Core packages 10.0.16), C# 14 (the default for `net10.0`; `LangVersion` is not set)
 - UI: Blazor Server with Interactive Server rendering and MudBlazor 9.x (9.8.0 installed)
 - Database: SQLite via EF Core 10, with migrations in `src/M3Undle.Web`
 - Architecture: single process hosting the Blazor UI, REST API, compatibility endpoints, and background services
