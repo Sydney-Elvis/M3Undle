@@ -8,9 +8,10 @@
 # Refresh with the "docker-build: refresh base image" VS Code task to pick up
 # security patches from upstream.
 
-ARG DOTNET_VERSION=10.0
+# The runtime stays on .NET 10: the app targets net10.0. Only the build SDK moved to 11.
+ARG RUNTIME_VERSION=10.0
 
-FROM mcr.microsoft.com/dotnet/aspnet:${DOTNET_VERSION}
+FROM mcr.microsoft.com/dotnet/aspnet:${RUNTIME_VERSION}
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ffmpeg \

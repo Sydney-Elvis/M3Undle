@@ -1,8 +1,12 @@
 # syntax=docker/dockerfile:1
 
-ARG DOTNET_VERSION=10.0
+# The SDK builds; the runtime image is what ships. The app targets net10.0, so the runtime
+# stays on .NET 10 while the build uses the .NET 11 SDK. Do not point RUNTIME_VERSION at 11
+# without retargeting the projects first.
+ARG SDK_VERSION=11.0
+ARG RUNTIME_VERSION=10.0
 
-FROM mcr.microsoft.com/dotnet/sdk:${DOTNET_VERSION} AS build
+FROM mcr.microsoft.com/dotnet/sdk:${SDK_VERSION} AS build
 WORKDIR /src
 
 ARG BUILD_NUMBER=
@@ -24,7 +28,7 @@ RUN BUILD_NUMBER_ARG=""; \
     if [ -n "$SOURCE_REVISION" ]; then SOURCE_REVISION_ARG="/p:SourceRevisionId=$SOURCE_REVISION"; fi; \
     dotnet publish src/M3Undle.Web/M3Undle.Web.csproj -c Release -o /app/publish /p:UseAppHost=false $BUILD_NUMBER_ARG $BUILD_DATE_ARG $SOURCE_REVISION_ARG
 
-FROM mcr.microsoft.com/dotnet/aspnet:${DOTNET_VERSION} AS final
+FROM mcr.microsoft.com/dotnet/aspnet:${RUNTIME_VERSION} AS final
 WORKDIR /app
 
 RUN apt-get update \
