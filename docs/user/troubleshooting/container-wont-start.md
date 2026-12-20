@@ -13,7 +13,7 @@ A healthy startup reaches `Application started.` within a few seconds:
 
 ```text
 Starting M3Undle 1.0.0 (BuildDateUtc=..., BuildNumber=42)
-Runtime: linux-amd64, .NET 10.0.0, container=True, user=root, timezone=America/New_York
+Runtime: linux-amd64, .NET 11.0.1, container=True, user=root, timezone=America/New_York
 Storage: data=/data [ext4 at /data, writable, 407.6 GB free of 491.1 GB]; logs=/data/logs [same volume as data, writable]; config=/config [ext4 at /config, writable]
 Database: /data/m3undle.db [2.8 GB + 113.6 MB WAL]
 Checking database /data/m3undle.db for pending migrations.

@@ -1,10 +1,9 @@
 # syntax=docker/dockerfile:1
 
-# The SDK builds; the runtime image is what ships. The app targets net10.0, so the runtime
-# stays on .NET 10 while the build uses the .NET 11 SDK. Do not point RUNTIME_VERSION at 11
-# without retargeting the projects first.
+# The SDK builds; the runtime image is what ships. The app targets net11.0, so SDK and
+# runtime are both .NET 11.
 ARG SDK_VERSION=11.0
-ARG RUNTIME_VERSION=10.0
+ARG RUNTIME_VERSION=11.0
 
 FROM mcr.microsoft.com/dotnet/sdk:${SDK_VERSION} AS build
 WORKDIR /src

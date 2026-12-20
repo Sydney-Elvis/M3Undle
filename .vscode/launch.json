@@ -6,7 +6,7 @@
       "type": "coreclr",
       "request": "launch",
       "preLaunchTask": "build-web",
-      "program": "${workspaceFolder}/src/M3Undle.Web/bin/Debug/net10.0/M3Undle.Web.dll",
+      "program": "${workspaceFolder}/src/M3Undle.Web/bin/Debug/net11.0/M3Undle.Web.dll",
       "cwd": "${workspaceFolder}/src/M3Undle.Web",
       "console": "internalConsole",
       "stopAtEntry": false,

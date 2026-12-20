@@ -2,18 +2,18 @@
 
 ## Project Context
 
-- Runtime: .NET 10 (built with the .NET 11 SDK; projects target `net10.0`; ASP.NET Core and EF Core packages 10.0.16), C# 14 (the default for `net10.0`; `LangVersion` is not set)
+- Runtime: .NET 11 (projects target `net11.0`; ASP.NET Core and EF Core packages 11.0.1), C# 15 (the default for `net11.0`; `LangVersion` is not set)
 - UI: Blazor Server with Interactive Server rendering and MudBlazor 9.x (9.8.0 installed)
-- Database: SQLite via EF Core 10, with migrations in `src/M3Undle.Web`
+- Database: SQLite via EF Core 11, with migrations in `src/M3Undle.Web`
 - Architecture: single process hosting the Blazor UI, REST API, compatibility endpoints, and background services
 
 ## Project Boundaries
 
-Code and test changes should preserve the project boundaries established for the CLI/Core/Web split.
+Code and test changes should preserve the Core/Web project boundaries. The command-line tool lives in the separate `m3undle-cli` repository and consumes Core as a NuGet package.
 
 ### Core
 
-`src/M3Undle.Core` owns product-neutral logic that can be reused by M3Undle Web, the CLI, and the planned M3U Analyzer.
+`src/M3Undle.Core` owns product-neutral logic that can be reused by M3Undle Web, the separate `m3undle-cli` repository, and the planned M3U Analyzer.
 
 Behavior belongs in Core when it is deterministic and does not depend on UI, persistence, ASP.NET, terminal rendering, or Web runtime state. Examples include:
 
@@ -26,11 +26,10 @@ Behavior belongs in Core when it is deterministic and does not depend on UI, per
 Core must not reference:
 
 - `M3Undle.Web`
-- `M3Undle.Cli`
 - ASP.NET Core endpoint/request/response types
 - EF Core entities, DbContext, migrations, or persistence services
 - Blazor/MudBlazor UI types
-- Spectre.Console or terminal UI types
+- Terminal UI types (for example Spectre.Console)
 
 ### Web
 
@@ -47,32 +46,22 @@ Behavior belongs in Web when it involves:
 
 Do not move Web persistence, endpoint, auth, or streaming runtime behavior into Core unless there is an explicit design decision first.
 
-### CLI
+### CLI (separate repository)
 
-`src/M3Undle.Cli` is a separable command-line adapter and should stay thin.
-
-CLI owns:
-
-- command-line parsing and option validation
-- stdout/stderr rendering, usage text, diagnostics, and exit-code mapping
-- terminal progress/status UI
-- file and network orchestration for commands
-
-CLI should call Core for reusable playlist, provider, group, XMLTV, EPG, and classification behavior.
+The command-line tool moved to the separate `m3undle-cli` repository and is not built from this repo. It consumes `M3Undle.Core` as a NuGet package, so Core's public surface is a compatibility contract (see `docs/spec/core_public_api.md`). Do not add command-line, terminal rendering or CLI-specific behavior here.
 
 ### Tests
 
 Tests follow the same boundaries:
 
-- `tests/M3Undle.Core.Tests` tests Core APIs only and must not reference Web or CLI projects.
+- `tests/M3Undle.Core.Tests` tests Core APIs only and must not reference the Web project.
 - `tests/M3Undle.Web.Tests` tests Web behavior, integration with persistence/endpoints/security/UI-facing services, and Web adapters around Core.
-- `tests/M3Undle.Cli.Tests` tests CLI command behavior, diagnostics, option parsing, and adapter wiring. Pure algorithms belong in Core tests.
 
-When moving behavior into Core, move or add the corresponding pure tests to `M3Undle.Core.Tests`, then keep Web/CLI tests focused on integration and wiring.
+When moving behavior into Core, move or add the corresponding pure tests to `M3Undle.Core.Tests`, then keep Web tests focused on integration and wiring.
 
 ### Dependency Strategy
 
-During the split, projects may use direct `ProjectReference` dependencies on Core. The longer-term direction is to publish Core as a private GitHub Packages NuGet package for the separated CLI repo and Analyzer (see `docs/spec/nuget_release_guide.md`).
+Web uses a direct `ProjectReference` to Core. External consumers (`m3undle-cli` and the planned M3U Analyzer) use the private GitHub Packages NuGet package (see `docs/spec/nuget_release_guide.md`).
 
 Do not introduce a public NuGet publishing workflow or broader package ecosystem assumptions unless explicitly requested/discussed first.
 
@@ -87,7 +76,7 @@ These are load-bearing facts about the running system. Breaking one silently is 
 - Snapshot files live at `{ContentRootPath}/Data/snapshots/m3undle/{snapshotId}/`.
 - Output name is locked to `m3undle` in Core. Do not add code paths that change this.
 - Snapshot refresh synchronizes discovered groups into `provider_groups` and live channels into `provider_channels`; VOD and series items remain in-memory and are not persisted as provider channels. Preview builds from in-memory `ParsedProviderChannel` data and does not mutate those discovery tables.
-- Stream keys are derived from stable channel properties: `tvg-id` when present, otherwise `displayName`, a unit separator, and `streamUrl`. The input is SHA-256 hashed with `profileId` and truncated to 16 base64url characters. Do not use database-assigned IDs as key inputs.
+- Published stream keys are derived in `SnapshotBuilder.BuildEntry` from the provider channel's stored `provider_channel_key`, its stream URL, group title and display name (when a key exists; otherwise display name, stream URL and group title), joined with unit separators. The input is SHA-256 hashed with `profileId` and truncated to 16 base64url characters. Do not use database-assigned IDs as key inputs, and do not change this derivation: it fixes the channel identities that Jellyfin, NextPVR and HDHomeRun clients track. Channel mapping identity (`provider_channel_key` v2, which excludes host and credentials) is separate from the published stream key; see `docs/design/DB_SCHEMA.md`.
 - Refresh and preview (`RefreshPreviewAsync`) builds the preview from in-memory `ParsedProviderChannel` data. It does not upsert channels to the database; only the `fetch_runs` record is written.
 - Importing a provider auto-creates a profile with the same name. Use `GetUniqueProfileNameAsync` if the name is taken.
 - `profile_catalog_group_filters` is a reserved, unused table: per-category VOD/series filtering was removed before 1.0 and no code reads or writes it. Databases from earlier betas may still contain rows, so `SnapshotBuilder.BuildChannelIndex` must keep ignoring them — VOD/series passthrough is gated only on the provider's `IncludeVod`/`IncludeSeries` switches (`SnapshotHandlingTests` guards this). Do not wire the table back into a build or API path without a new design.

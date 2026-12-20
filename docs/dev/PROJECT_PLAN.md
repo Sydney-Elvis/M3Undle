@@ -27,7 +27,7 @@ Primary published endpoints:
 - Alpha 6: complete — per-provider gateway/VPN routing, Xtream auto-detection, system event badge, observability endpoints, provider expiry
 - Alpha 7: complete — adaptive stream recovery, channel health tracking (Stable/Cautious/Unstable), relay policy (auto/on/off), stream monitor improvements, HDHR page, About page, interface polish
 - Beta: complete — hardening, backup/restore, documentation site, administrator notifications, and channel mapping protection (beta.1 – beta.11)
-- v1.0.0: released — first stable release
+- v1.0.0: released 2026-12-10 — first stable release. The alpha and beta sections below are historical record; the "no major feature additions" scope in the Beta section applied only to that phase and does not limit post-1.0 work.
 
 ## Release Milestones
 
