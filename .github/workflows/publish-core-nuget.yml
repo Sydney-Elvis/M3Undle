@@ -35,10 +35,8 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
-          # The .NET 11 SDK builds; M3Undle.Core targets net10.0, so the .NET 10 runtime runs its tests.
-          dotnet-version: |
-            10.0.x
-            11.0.x
+          # M3Undle.Core multi-targets net10.0 and net11.0, so the .NET 11 SDK builds both. The tests run on net11.0.
+          dotnet-version: 11.0.x
 
       - name: Restore
         run: dotnet restore

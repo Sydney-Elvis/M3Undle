@@ -7,12 +7,12 @@ None of the files below are part of the public documentation site. They live her
 ## Getting started as a contributor
 
 - [BUILD.md](BUILD.md) — build and run M3Undle from source locally
-- [PROJECT_BOUNDARIES.md](PROJECT_BOUNDARIES.md) — runtime/stack summary, the Core/Web/CLI ownership rules, and the Product Invariants (load-bearing facts — breaking one silently passes review and breaks in production). Read this before touching anything that crosses a project boundary. Not to be confused with `docs/design/ARCHITECTURE_MAP.md` below, which covers the system/endpoint overview, not code ownership.
+- [PROJECT_BOUNDARIES.md](PROJECT_BOUNDARIES.md) — runtime/stack summary, the Core/Web ownership rules, and the Product Invariants (load-bearing facts — breaking one silently passes review and breaks in production). Read this before touching anything that crosses a project boundary. Not to be confused with `docs/design/ARCHITECTURE_MAP.md` below, which covers the system/endpoint overview, not code ownership.
 - [GUI_CONSISTENCY_CONTRACT.md](GUI_CONSISTENCY_CONTRACT.md) — required chip/tooltip/color conventions for UI changes under `src/M3Undle.Web/Components`
 
 ## Project status and process
 
-- [PROJECT_PLAN.md](PROJECT_PLAN.md) — the canonical release roadmap: per-alpha feature checklists, release status and open items
+- [PROJECT_PLAN.md](PROJECT_PLAN.md) — the canonical release roadmap: release history, current status and open items
 - [RELEASE_VALIDATION_CHECKLIST.md](RELEASE_VALIDATION_CHECKLIST.md) — the release sign-off record (detailed test steps live in `m3undle-lab/docs/SRV2_CLIENT_CHECKLIST.md`)
 
 ## Design and architecture

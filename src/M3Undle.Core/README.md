@@ -17,7 +17,7 @@
 
 ## Target Framework
 
-`M3Undle.Core` targets `net10.0`.
+`M3Undle.Core` targets `net10.0` and `net11.0`.
 
 ## Package Feed
 

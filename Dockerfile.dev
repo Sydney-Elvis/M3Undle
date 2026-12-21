@@ -5,7 +5,7 @@
 # instead of installing curl/ffmpeg via apt-get on every debug build. Production/CI
 # images are built from Dockerfile, unchanged and independent of this file.
 
-# Build with the .NET 11 SDK; the app targets net10.0 and runs on the .NET 10 runtime
+# Build with the .NET 11 SDK; the app targets net11.0 and runs on the .NET 11 runtime
 # baked into m3undle-base:local (see Dockerfile.base).
 ARG SDK_VERSION=11.0
 

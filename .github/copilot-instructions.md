@@ -11,9 +11,9 @@ absent.
 
 ## MCP / Documentation Tools
 
-- Always check the `mcpjungle` MCP server for available tools before using
-  external services. `mslearn` and `context7` may be available through it —
-  look there first.
+- MCP tools are served through LiteLLM. Check the LiteLLM-provided MCP servers
+  before using external services. `mslearn` and `context7` are available
+  through it — look there first.
 - Use `mslearn` tools for .NET / C# / ASP.NET Core / Blazor / Entity Framework
   topics. Confirm current official docs before implementing or advising.
 - Use `context7` tools for third-party libraries in scope (SQLite, MudBlazor,

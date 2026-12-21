@@ -16,7 +16,7 @@ Thanks for your interest in contributing to M3Undle.
 * Follow existing code style and patterns
 * Avoid large refactors unless discussed first
 * Prefer stability and readability over clever solutions
-* Read [docs/dev/PROJECT_BOUNDARIES.md](docs/dev/PROJECT_BOUNDARIES.md) before changing anything that crosses the Core/Web/CLI boundary, or that touches one of its listed Product Invariants
+* Read [docs/dev/PROJECT_BOUNDARIES.md](docs/dev/PROJECT_BOUNDARIES.md) before changing anything that crosses the Core/Web boundary, or that touches one of its listed Product Invariants
 * For UI changes under `src/M3Undle.Web/Components`, follow [docs/dev/GUI_CONSISTENCY_CONTRACT.md](docs/dev/GUI_CONSISTENCY_CONTRACT.md)
 * For new REST endpoints: use minimal APIs, not controller classes, and return `TypedResults`
 * Use `IServiceScopeFactory`/`CreateAsyncScope()` when a background service needs scoped services
