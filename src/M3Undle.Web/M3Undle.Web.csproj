@@ -21,7 +21,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="MailKit" Version="5.1.0" />
+    <PackageReference Include="MailKit" Version="5.1.1" />
     <PackageReference Include="Microsoft.AspNetCore.App.Internal.Assets" Version="11.0.1" PrivateAssets="all" />
     <PackageReference Include="Microsoft.AspNetCore.Diagnostics.EntityFrameworkCore" Version="11.0.1" />
     <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="11.0.1" />
@@ -38,14 +38,14 @@
     </PackageReference>
     <PackageReference Include="Microsoft.OpenApi" Version="3.11.1" />
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
-    <PackageReference Include="MudBlazor" Version="9.8.0" />
-    <PackageReference Include="OpenTelemetry.Exporter.Prometheus.AspNetCore" Version="1.15.3-beta.1" />
-    <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.17.0" />
-    <PackageReference Include="Scalar.AspNetCore" Version="2.16.20" />
-    <PackageReference Include="Serilog.AspNetCore" Version="10.0.0" />
-    <PackageReference Include="Serilog.Formatting.Compact" Version="3.0.0" />
-    <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" />
-    <PackageReference Include="YamlDotNet" Version="18.1.1" />
+    <PackageReference Include="MudBlazor" Version="9.16.0" />
+    <PackageReference Include="OpenTelemetry.Exporter.Prometheus.AspNetCore" Version="1.22.0-beta.1" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.22.0" />
+    <PackageReference Include="Scalar.AspNetCore" Version="3.6.0" />
+    <PackageReference Include="Serilog.AspNetCore" Version="11.0.1" />
+    <PackageReference Include="Serilog.Formatting.Compact" Version="3.1.0" />
+    <PackageReference Include="Serilog.Sinks.File" Version="8.0.0" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
   <ItemGroup>
