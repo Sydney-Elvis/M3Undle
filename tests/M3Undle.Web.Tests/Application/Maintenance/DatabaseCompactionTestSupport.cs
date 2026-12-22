@@ -189,3 +189,10 @@ internal sealed class BlockingScopeFactory(IServiceScopeFactory inner) : IServic
         return inner.CreateScope();
     }
 }
+
+
+/// <summary>Scope factory that fails on first use, to drive the run's failure path without corrupting anything.</summary>
+internal sealed class ThrowingScopeFactory : IServiceScopeFactory
+{
+    public IServiceScope CreateScope() => throw new InvalidOperationException("Simulated failure creating the recovery checkpoint.");
+}

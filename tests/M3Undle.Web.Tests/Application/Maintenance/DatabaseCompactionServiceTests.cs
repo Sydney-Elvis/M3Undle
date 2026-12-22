@@ -332,4 +332,102 @@ public sealed class DatabaseCompactionServiceTests
         Assert.AreEqual(1, fixture.Service.CompletedRuns);
         Assert.IsFalse(fixture.Service.IsRunning, "The counter must only advance once IsRunning has cleared, so a poller reacting to it sees a finished run.");
     }
+
+    [TestMethod]
+    public async Task Compact_WhenTwoStartsRace_ExactlyOneRunIsAccepted()
+    {
+        await using var fixture = await CreateBloatedAsync();
+        var blocking = new BlockingScopeFactory(fixture.ScopeFactory);
+        var service = fixture.CreateSiblingService(blocking);
+
+        var results = await Task.WhenAll(
+            Task.Run(() => service.TryStartAsync(CancellationToken.None)),
+            Task.Run(() => service.TryStartAsync(CancellationToken.None)));
+
+        Assert.AreEqual(1, results.Count(r => r.Started), "Exactly one concurrent start may win.");
+        Assert.AreEqual(1, results.Count(r => r.Outcome == CompactionStartOutcome.Rejected));
+
+        blocking.Release();
+        await service.WhenIdleAsync();
+        Assert.AreEqual(1, service.CompletedRuns);
+    }
+
+    [TestMethod]
+    public async Task Compact_WhenTheCheckpointCannotBeCreated_RecordsFailureAndReleasesEverything()
+    {
+        await using var fixture = await CreateBloatedAsync();
+        var fileBefore = fixture.FileLength;
+        var service = fixture.CreateSiblingService(new ThrowingScopeFactory());
+
+        var start = await service.TryStartAsync(CancellationToken.None);
+        await service.WhenIdleAsync();
+
+        Assert.IsTrue(start.Started, "Preflight passes; the failure happens inside the run.");
+        var last = service.GetStatus().LastResult;
+        Assert.IsNotNull(last);
+        Assert.AreEqual(CompactionOutcome.Failed, last.Outcome);
+        StringAssert.Contains(last.Message, "Simulated failure");
+        Assert.AreEqual(0L, last.ReclaimedBytes, "A failed run must never claim reclaimed space.");
+        Assert.IsFalse(service.IsRunning);
+        Assert.IsNull(fixture.OperationLock.CurrentOperation, "The destructive lock must be released after a failure.");
+        Assert.IsFalse(fixture.HeavyWork.IsHeld, "The heavy-work gate must be released after a failure.");
+        Assert.AreEqual(fileBefore, fixture.FileLength, "The database must be untouched when the run fails before the rebuild.");
+        Assert.AreEqual(0, fixture.CheckpointFiles().Length, "No pre-compaction copy is left when nothing was rebuilt.");
+        Assert.AreEqual(1, service.CompletedRuns);
+
+        // A failed run must not wedge the service: the next attempt is accepted.
+        var retry = await fixture.Service.TryStartAsync(CancellationToken.None);
+        Assert.IsTrue(retry.Started, retry.Message);
+    }
+
+    [TestMethod]
+    public async Task Compact_WhenARefreshIsWaitingForTheGate_ItWaitsForTheRunInsteadOfFailing()
+    {
+        await using var fixture = await CreateBloatedAsync();
+        var blocking = new BlockingScopeFactory(fixture.ScopeFactory);
+        var service = fixture.CreateSiblingService(blocking);
+        Assert.IsTrue((await service.TryStartAsync(CancellationToken.None)).Started);
+        Assert.IsTrue(blocking.WaitUntilEntered(TimeSpan.FromSeconds(10)));
+
+        // This is what SnapshotRefreshService does at the start of a refresh.
+        var refreshWaiter = fixture.HeavyWork.AcquireAsync(CancellationToken.None);
+        await Task.Delay(200);
+        Assert.IsFalse(refreshWaiter.IsCompleted, "A refresh must not run concurrently with the rebuild.");
+
+        blocking.Release();
+        await service.WhenIdleAsync();
+
+        using var handle = await refreshWaiter.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.IsNotNull(handle, "The waiting refresh proceeds once compaction releases the gate.");
+    }
+
+    [TestMethod]
+    public async Task Compact_WhenTheDatabaseFileIsDamaged_FailsAndLeavesTheFileUnchanged()
+    {
+        await using var fixture = await CreateBloatedAsync();
+        // Drop the tail of the file so pages the header promises are missing.
+        SqliteConnection.ClearAllPools();
+        await using (var stream = new FileStream(fixture.DatabasePath, FileMode.Open, FileAccess.Write))
+            stream.SetLength(stream.Length / 2);
+        var hashBefore = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(fixture.DatabasePath)));
+
+        CompactionStartResult? start = null;
+        Exception? startError = null;
+        try { start = await fixture.Service.TryStartAsync(CancellationToken.None); }
+        catch (Exception ex) { startError = ex; }
+        await fixture.Service.WhenIdleAsync();
+
+        // Either preflight refuses it or the run fails integrity checks; what matters is it never "succeeds".
+        var last = fixture.Service.GetStatus().LastResult;
+        var refused = startError is not null || start is { Outcome: not CompactionStartOutcome.Started };
+        var failed = last is { Outcome: CompactionOutcome.Failed };
+        Assert.IsTrue(refused || failed, $"A damaged database must not compact (start={start?.Outcome}, last={last?.Outcome}).");
+        Assert.AreNotEqual(CompactionOutcome.Succeeded, last?.Outcome);
+        Assert.AreEqual(
+            hashBefore,
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(fixture.DatabasePath))),
+            "The damaged file must not be modified by a refused or failed run.");
+        Assert.IsNull(fixture.OperationLock.CurrentOperation);
+        Assert.IsFalse(fixture.HeavyWork.IsHeld);
+    }
 }
