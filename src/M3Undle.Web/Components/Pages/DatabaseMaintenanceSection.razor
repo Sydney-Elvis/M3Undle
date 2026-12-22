@@ -1,0 +1,218 @@
+@using M3Undle.Web.Application.Maintenance
+@using M3Undle.Web.Observability.Resources
+@inject DatabaseStorageService Storage
+@inject DatabaseCompactionService Compaction
+@inject IDialogService DialogService
+@implements IDisposable
+
+<MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-1">
+    <MudText Typo="Typo.h6" Class="flex-grow-1">Database</MudText>
+    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
+               StartIcon="@Icons.Material.Filled.Refresh"
+               Disabled="@(_loading || IsRunning)"
+               OnClick="LoadAsync">
+        Refresh statistics
+    </MudButton>
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
+               StartIcon="@Icons.Material.Filled.Compress"
+               Disabled="@(_stats is null || IsRunning)"
+               OnClick="CompactAsync">
+        @(IsRunning ? "Compacting…" : "Compact database")
+    </MudButton>
+</MudStack>
+<MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-4">
+    Deleting a large provider frees database pages for M3Undle to reuse, but SQLite does not give that space back to the
+    host on its own. Compacting rebuilds the database file so the unused space is returned to the filesystem.
+</MudText>
+
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true" Class="mb-3">@_error</MudAlert>
+}
+
+@if (_loading && _stats is null)
+{
+    <MudProgressCircular Indeterminate="true" />
+}
+else if (_stats is not null)
+{
+    @if (IsRunning)
+    {
+        <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Class="mb-3">
+            <MudText Class="mb-2"><b>Compacting database…</b> @(_status!.Phase ?? "Starting") (@ElapsedText elapsed)</MudText>
+            <MudProgressLinear Indeterminate="true" Color="Color.Info" />
+            <MudText Typo="Typo.caption" Class="mt-2">
+                SQLite does not report progress for this step, so only the phase and elapsed time are shown. Provider changes,
+                refreshes, backups and restores are paused until it finishes.
+            </MudText>
+        </MudAlert>
+    }
+    else if (_stats.ShouldSuggestCompaction)
+    {
+        <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Class="mb-3">
+            About @ResourceFactsPresentation.FormatBytes(_stats.ReusableBytes) (@_stats.ReusableFraction.ToString("P0")) of the database file
+            is unused space that can be returned to the host by compacting.
+        </MudAlert>
+    }
+
+    <MudPaper Outlined="true" Class="pa-4 mb-4">
+        <FactRow Label="Database file size" Value="@ResourceFactsPresentation.FormatBytes(_stats.FileBytes)"
+                 Tooltip="Size of the database file on disk. The write-ahead log is listed separately." />
+        <FactRow Label="Write-ahead log" Value="@ResourceFactsPresentation.FormatBytes(_stats.WalBytes)" />
+        <FactRow Label="In use" Value="@ResourceFactsPresentation.FormatBytes(_stats.OccupiedBytes)"
+                 Tooltip="Estimated bytes holding live data (allocated pages minus reusable pages)." />
+        <FactRow Label="Reusable, not yet returned to the host"
+                 Value="@($"{ResourceFactsPresentation.FormatBytes(_stats.ReusableBytes)} ({_stats.ReusableFraction:P0})")"
+                 Tooltip="Pages freed by deletes. M3Undle reuses them for new data, but the file does not shrink until the database is compacted." />
+        <FactRow Label="Journal mode" Value="@_stats.JournalMode" />
+        <FactRow Label="Auto-vacuum" Value="@_stats.AutoVacuumMode" />
+        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mt-2">
+            Figures are page-allocation estimates, not per-table accounting.
+        </MudText>
+    </MudPaper>
+
+    @if (!IsRunning && _status?.LastResult is { } last)
+    {
+        <MudText Typo="Typo.subtitle1" Class="mb-1">Last compaction</MudText>
+        <MudAlert Severity="@ResultSeverity(last.Outcome)" Variant="Variant.Outlined" Dense="true" Class="mb-3">
+            @ResultText(last)
+        </MudAlert>
+    }
+}
+
+@code {
+    private DatabaseStorageStats? _stats;
+    private DatabaseCompactionStatus? _status;
+    private bool _loading;
+    private string? _error;
+    private readonly CancellationTokenSource _cts = new();
+    private PeriodicTimer? _timer;
+
+    private bool IsRunning => _status?.IsRunning == true;
+
+    private string ElapsedText => _status?.StartedUtc is { } started
+        ? FormatElapsed(DateTime.UtcNow - started)
+        : "0:00";
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+        _timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        _ = RunPollAsync(_timer, _cts.Token);
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _error = null;
+        try
+        {
+            _stats = await Storage.GetStatsAsync(_cts.Token);
+            _status = Compaction.GetStatus();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            _error = $"Failed to read database statistics: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    // Status is an in-memory read, so a 1 s tick is cheap. Statistics are re-read only when a
+    // run starts or finishes, so a poll never queries the database while it is being rebuilt.
+    private async Task RunPollAsync(PeriodicTimer timer, CancellationToken ct)
+    {
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                var wasRunning = IsRunning;
+                var current = Compaction.GetStatus();
+                if (current.IsRunning != wasRunning)
+                {
+                    _status = current;
+                    await InvokeAsync(async () =>
+                    {
+                        if (!current.IsRunning)
+                            await LoadAsync();
+                        StateHasChanged();
+                    });
+                }
+                else if (current.IsRunning)
+                {
+                    _status = current;
+                    await InvokeAsync(StateHasChanged);
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    private async Task CompactAsync()
+    {
+        async Task<string?> StartConfirmedAsync()
+        {
+            var result = await Compaction.TryStartAsync(CancellationToken.None);
+            if (result.Started)
+                _status = Compaction.GetStatus();
+            // Anything other than Started is shown inside the dialog as the reason nothing happened.
+            return result.Started ? null : result.Message;
+        }
+
+        var parameters = new DialogParameters<ConfirmDialog>
+        {
+            { x => x.ContentText,
+              "Compact the database? This rebuilds the SQLite file and can take several minutes. " +
+              "A copy of the database is taken first and needs temporary free disk space. " +
+              "While it runs, provider changes, refreshes, backups and restores are paused, and sign-ins or other writes " +
+              "may wait or fail. Streaming only reads the database (its one write, stream health history, is skipped if the " +
+              "database is busy), so playback should continue. It cannot be cancelled once the rebuild starts." },
+            { x => x.ButtonText, "Compact" },
+            { x => x.BusyButtonText, "Starting…" },
+            { x => x.BusyText, "Checking disk space and starting the compaction." },
+            { x => x.Color, Color.Primary },
+            { x => x.OnConfirmAsync, StartConfirmedAsync },
+        };
+        var options = new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseOnEscapeKey = false, BackdropClick = false };
+        var dialog = await DialogService.ShowAsync<ConfirmDialog>("Compact database", parameters, options);
+        await dialog.Result;
+    }
+
+    private static Severity ResultSeverity(CompactionOutcome outcome) => outcome switch
+    {
+        CompactionOutcome.Succeeded => Severity.Success,
+        CompactionOutcome.Failed => Severity.Error,
+        _ => Severity.Warning,
+    };
+
+    private static string ResultText(DatabaseCompactionResult r)
+    {
+        var when = (r.CompletedUtc ?? r.StartedUtc).ToLocalTime().ToString("d MMM yyyy h:mm tt");
+        return r.Outcome switch
+        {
+            CompactionOutcome.Succeeded =>
+                $"{when}: reclaimed {ResourceFactsPresentation.FormatBytes(r.ReclaimedBytes)} " +
+                $"({ResourceFactsPresentation.FormatBytes(r.BeforeFileBytes)} → {ResourceFactsPresentation.FormatBytes(r.AfterFileBytes)}) " +
+                $"in {FormatElapsed(TimeSpan.FromSeconds(r.DurationSeconds ?? 0))}.",
+            CompactionOutcome.Failed => $"{when}: compaction failed. {r.Message}",
+            CompactionOutcome.Interrupted => $"{when}: {r.Message}",
+            _ => $"{when}: {r.Outcome}",
+        };
+    }
+
+    private static string FormatElapsed(TimeSpan span)
+        => span.TotalHours >= 1
+            ? $"{(int)span.TotalHours}:{span.Minutes:00}:{span.Seconds:00}"
+            : $"{(int)span.TotalMinutes}:{span.Seconds:00}";
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _cts.Dispose();
+        _timer?.Dispose();
+    }
+}

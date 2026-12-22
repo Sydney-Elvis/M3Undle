@@ -121,6 +121,7 @@ nav:
       - Manage Providers: guides/manage-providers.md
       - Manage Profiles: guides/manage-profiles.md
       - Back Up and Restore: guides/back-up-and-restore.md
+      - Database Maintenance: guides/database-maintenance.md
       - Downstream Integrations: guides/downstream-integrations.md
       - Administrator Notifications: guides/notifications.md
       - Browser Playback: guides/browser-playback.md

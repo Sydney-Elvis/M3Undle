@@ -2,6 +2,7 @@ using M3Undle.Core.Events;
 using M3Undle.Core.M3u;
 using M3Undle.Core.Net;
 using M3Undle.Web.Application;
+using M3Undle.Web.Application.Maintenance;
 using M3Undle.Web.Security;
 using M3Undle.Web.Contracts;
 using M3Undle.Web.Contracts.Providers;
@@ -753,10 +754,16 @@ public static class ProviderApiEndpoints
         string providerId,
         ApplicationDbContext db,
         IRefreshTrigger refreshTrigger,
+        DatabaseCompactionService databaseCompaction,
         AppEventBus eventBus,
         ILogger<ProviderApiLog> logger,
         CancellationToken cancellationToken)
     {
+        if (databaseCompaction.IsRunning)
+        {
+            return TypedResults.Conflict("A database compaction is in progress. Please wait for it to finish before deleting a provider.");
+        }
+
         if (refreshTrigger.IsRefreshing)
         {
             return TypedResults.Conflict("A snapshot refresh is currently in progress. Please wait for it to finish before deleting a provider.");

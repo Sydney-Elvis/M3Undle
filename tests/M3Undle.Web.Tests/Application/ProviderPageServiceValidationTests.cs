@@ -1,4 +1,5 @@
 using M3Undle.Web.Application;
+using M3Undle.Web.Application.Maintenance;
 using M3Undle.Web.Contracts.Providers;
 using M3Undle.Web.Data;
 using M3Undle.Web.Data.Entities;
@@ -217,10 +218,33 @@ public sealed class ProviderPageServiceValidationTests
         Assert.AreEqual(1, await verify.CanonicalChannels.CountAsync(x => x.ChannelId == canonicalChannelId));
     }
 
+    [TestMethod]
+    public async Task DeleteProviderAsync_WhileDatabaseCompactionIsRunning_IsRefusedWithoutTouchingData()
+    {
+        await using var compaction = await Maintenance.CompactionFixture.CreateAsync();
+        await compaction.InsertFillerAsync(3000);
+        await compaction.DeleteFillerAboveAsync(300);
+        var blocking = new Maintenance.BlockingScopeFactory(compaction.ScopeFactory);
+        var compactionService = compaction.CreateSiblingService(blocking);
+        Assert.IsTrue((await compactionService.TryStartAsync(CancellationToken.None)).Started);
+        Assert.IsTrue(blocking.WaitUntilEntered(TimeSpan.FromSeconds(10)));
+
+        await using var fixture = await CreateFixtureAsync();
+        var service = CreateService(fixture.Services, databaseCompaction: compactionService);
+
+        var error = await service.DeleteProviderAsync("provider-that-does-not-matter", CancellationToken.None);
+
+        StringAssert.Contains(error, "compaction");
+
+        blocking.Release();
+        await compactionService.WhenIdleAsync();
+    }
+
     private static ProviderPageService CreateService(
         ServiceProvider services,
         IRefreshTrigger? refreshTrigger = null,
-        AppEventBus? eventBus = null)
+        AppEventBus? eventBus = null,
+        DatabaseCompactionService? databaseCompaction = null)
     {
         var envVars = new EnvironmentVariableService(NullLogger<EnvironmentVariableService>.Instance);
         var encryption = new SecretEncryptionService(envVars);
@@ -232,7 +256,23 @@ public sealed class ProviderPageServiceValidationTests
             encryption,
             refreshTrigger: refreshTrigger ?? new TestRefreshTrigger(),
             eventBus: eventBus ?? new AppEventBus(),
+            databaseCompaction: databaseCompaction ?? CreateIdleCompactionService(),
             logger: NullLogger<ProviderPageService>.Instance);
+    }
+
+    // These tests never compact; the service only needs to exist and report IsRunning == false.
+    private static DatabaseCompactionService CreateIdleCompactionService()
+    {
+        var paths = new RuntimePaths(string.Empty, string.Empty, string.Empty, string.Empty, string.Empty);
+        return new DatabaseCompactionService(
+            paths,
+            new DatabaseStorageService(paths),
+            new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
+            new HeavyWorkGate(),
+            new DestructiveOperationLock(),
+            new DriveInfoFreeSpaceProvider(),
+            new Maintenance.StubHostApplicationLifetime(),
+            NullLogger<DatabaseCompactionService>.Instance);
     }
 
     private static async Task<TestFixture> CreateFixtureAsync()

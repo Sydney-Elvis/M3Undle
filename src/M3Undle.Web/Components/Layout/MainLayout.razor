@@ -19,6 +19,8 @@
 @inject M3Undle.Web.Application.ISiteSettingsService SiteSettings
 @inject M3Undle.Web.Application.Backup.PortableBackupService BackupService
 @inject M3Undle.Web.Application.Backup.IBackupScheduleService BackupScheduleService
+@inject M3Undle.Web.Application.Maintenance.DatabaseStorageService DatabaseStorage
+@inject M3Undle.Web.Application.Maintenance.DatabaseCompactionService DatabaseCompaction
 @inject M3Undle.Core.AppBuildInfo BuildInfo
 @inject ILogger<MainLayout> Logger
 
@@ -165,6 +167,15 @@
                 </MudChip>
             </MudTooltip>
         }
+        @if (CompactionHintStats is { } dbStats)
+        {
+            <MudTooltip Text="@($"About {M3Undle.Web.Observability.Resources.ResourceFactsPresentation.FormatBytes(dbStats.ReusableBytes)} ({dbStats.ReusableFraction:P0}) of the database file is unused space that has not been returned to the host. Click to review and compact it.")" Placement="Placement.Top">
+                <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined"
+                         Href="settings?section=database" Style="font-size:0.70rem; margin-left:8px; cursor:pointer;">
+                    DB space reclaimable
+                </MudChip>
+            </MudTooltip>
+        }
         <MudTooltip @key="_resourceFacts?.SampledUtc" Text="@CpuFooterTooltip" Placement="Placement.Top">
             <MudLink Href="system/resources" Color="@CpuFooterColor" Style="font-size:0.70rem; margin-left:8px;">
                 @CpuFooterLabel
@@ -207,6 +218,10 @@
     private M3Undle.Web.Observability.Resources.ResourceFacts? _resourceFacts;
     private int? _providerMaxStreams;
     private M3Undle.Web.Application.Backup.PortableBackupSummary? _latestBackup;
+    private M3Undle.Web.Application.Maintenance.DatabaseStorageStats? _dbStats;
+    private DateTime _dbStatsAtUtc = DateTime.MinValue;
+    private int _dbSeenCompletedRuns;
+    private static readonly TimeSpan DbStatsInterval = TimeSpan.FromMinutes(1);
     private M3Undle.Web.Application.Backup.BackupScheduleSettings? _backupSchedule;
     private DateTime? _nextScheduledBackupUtc;
     private string _lineupStatusCode = string.Empty;
@@ -447,6 +462,7 @@
                 _ = LoadChannelStatsAsync();
                 _ = LoadLineupStatusAsync();
                 _ = LoadBackupStatusAsync();
+                _ = RefreshDatabaseStatsAsync(_cts.Token);
                 _ = PollStreamAndStatusAsync(_cts.Token);
             }
 
@@ -530,6 +546,31 @@
         catch (OperationCanceledException) { }
     }
 
+    // Only surfaced when compaction would be worthwhile and isn't already running — the footer
+    // stays quiet otherwise (same threshold as the post-provider-delete hint).
+    private M3Undle.Web.Application.Maintenance.DatabaseStorageStats? CompactionHintStats =>
+        !DatabaseCompaction.IsRunning && _dbStats is { ShouldSuggestCompaction: true } stats ? stats : null;
+
+    private async Task RefreshDatabaseStatsAsync(CancellationToken ct)
+    {
+        try
+        {
+            // Skip while compaction runs: the figures are about to change and the chip is hidden anyway.
+            if (DatabaseCompaction.IsRunning)
+                return;
+
+            _dbStats = await DatabaseStorage.GetStatsAsync(ct);
+            _dbStatsAtUtc = DateTime.UtcNow;
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Failed to read database storage statistics for layout footer.");
+            // Back off a full interval instead of retrying on every 3 s tick.
+            _dbStatsAtUtc = DateTime.UtcNow;
+        }
+    }
+
     private void RefreshStreamCounts()
     {
         _streamCount = StreamingRegistry.GetActiveSessions().Count;
@@ -604,6 +645,16 @@
             {
                 RefreshStreamCounts();
                 await RefreshResourceFactsAsync(ct);
+
+                // Re-read once a minute, and as soon as a compaction has finished so the chip clears at once.
+                // A run counter is used because a quick compaction can start and finish between two ticks.
+                var completedRuns = DatabaseCompaction.CompletedRuns;
+                if (!DatabaseCompaction.IsRunning
+                    && (completedRuns != _dbSeenCompletedRuns || DateTime.UtcNow - _dbStatsAtUtc >= DbStatsInterval))
+                {
+                    _dbSeenCompletedRuns = completedRuns;
+                    await RefreshDatabaseStatsAsync(ct);
+                }
                 await InvokeAsync(StateHasChanged);
             }
         }
@@ -660,7 +711,7 @@
                 }
                 else if (evt.Kind == M3Undle.Web.Application.AppEventKind.ProviderChanged)
                 {
-                    await Task.WhenAll(LoadChannelStatsAsync(), LoadLineupStatusAsync());
+                    await Task.WhenAll(LoadChannelStatsAsync(), LoadLineupStatusAsync(), RefreshDatabaseStatsAsync(ct));
                 }
                 else if (evt.Kind == M3Undle.Web.Application.AppEventKind.SystemEventPublished)
                 {

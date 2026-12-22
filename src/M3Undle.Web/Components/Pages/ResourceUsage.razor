@@ -1,6 +1,7 @@
 @page "/system/resources"
 @using M3Undle.Web.Observability.Resources
 @inject IResourceFactsProvider ResourceFactsProvider
+@inject M3Undle.Web.Application.Maintenance.DatabaseStorageService DatabaseStorage
 @implements IDisposable
 
 <PageTitle>System Resources — M3Undle</PageTitle>
@@ -180,12 +181,43 @@ else
                 }
             </MudPaper>
         </MudItem>
+
+        @if (_dbStats is { } db)
+        {
+            <MudItem xs="12">
+                <MudPaper Class="pa-4" Elevation="1">
+                    <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-3">
+                        <MudText Typo="Typo.subtitle1">Database file</MudText>
+                        @if (db.HasReclaimableSpace)
+                        {
+                            <MudTooltip Text="Open Settings → Database to see details and return the unused space to the host." Placement="Placement.Top">
+                                <MudButton Href="settings?section=database" Variant="Variant.Outlined" Size="Size.Small"
+                                           Color="@(db.ShouldSuggestCompaction ? Color.Info : Color.Default)">
+                                    Review database storage
+                                </MudButton>
+                            </MudTooltip>
+                        }
+                    </MudStack>
+                    <FactRow Label="Database file size" Value="@ResourceFactsPresentation.FormatBytes(db.FileBytes)"
+                             Tooltip="Size of the database file on disk, excluding the write-ahead log." />
+                    <FactRow Label="Write-ahead log" Value="@ResourceFactsPresentation.FormatBytes(db.WalBytes)" />
+                    <FactRow Label="In use" Value="@ResourceFactsPresentation.FormatBytes(db.OccupiedBytes)"
+                             Tooltip="Estimated bytes holding live data." />
+                    <FactRow Label="Reusable, not yet returned to the host"
+                             Value="@($"{ResourceFactsPresentation.FormatBytes(db.ReusableBytes)} ({db.ReusableFraction:P0})")"
+                             StatusColor="@(db.ShouldSuggestCompaction ? Color.Info : null)"
+                             Tooltip="Space freed by deletes. M3Undle reuses it for new data, but the file does not shrink until the database is compacted." />
+                </MudPaper>
+            </MudItem>
+        }
     </MudGrid>
 }
 
 @code {
     private const int HistoryCapacity = 60;
     private ResourceFacts? _facts;
+    private M3Undle.Web.Application.Maintenance.DatabaseStorageStats? _dbStats;
+    private DateTime _dbStatsAtUtc = DateTime.MinValue;
     private PeriodicTimer? _timer;
     private readonly CancellationTokenSource _cts = new();
     private readonly List<double> _cpuHistory = [];
@@ -246,11 +278,31 @@ else
     private async Task RefreshAsync()
     {
         _facts = await ResourceFactsProvider.GetSnapshotAsync(_cts.Token);
+        await RefreshDatabaseStatsAsync();
         AddHistory(_cpuHistory, _facts.ContainerCpuPercent);
         AddHistory(_memoryHistory, _facts.ContainerMemoryLimitBytes > 0
             ? MemoryUsedPercent
             : _facts.ContainerMemoryUsedBytes);
         AddHistory(_egressHistory, _facts.AggregateEgressBytesPerSecond * 8.0);
+    }
+
+    // Page ticks every 5 s; database figures change rarely, so re-read at most every 30 s.
+    private async Task RefreshDatabaseStatsAsync()
+    {
+        if (_dbStats is not null && DateTime.UtcNow - _dbStatsAtUtc < TimeSpan.FromSeconds(30))
+            return;
+
+        try
+        {
+            _dbStats = await DatabaseStorage.GetStatsAsync(_cts.Token);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception)
+        {
+            // Supplementary card only: omit it rather than break the resources page.
+            _dbStats = null;
+        }
+        _dbStatsAtUtc = DateTime.UtcNow;
     }
 
     private static void AddHistory(List<double> history, double? value)

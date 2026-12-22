@@ -1,11 +1,16 @@
 @page "/providers"
 @using M3Undle.Web.Application
+@using M3Undle.Web.Application.Maintenance
+@using M3Undle.Web.Observability.Resources
 @using M3Undle.Web.Contracts.Providers
 @inject ProviderPageService ProviderPageService
 @inject AppEventBus EventBus
 @inject IRefreshTrigger RefreshTrigger
 @inject IDialogService DialogService
 @inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+@inject DatabaseStorageService DatabaseStorage
 @implements IDisposable
 
 <PageTitle>M3Undle</PageTitle>
@@ -457,6 +462,39 @@
             if (_preview?.ProviderId == provider.ProviderId)
                 _preview = null;
             await LoadAsync();
+            await SuggestCompactionIfWorthwhileAsync();
+        }
+    }
+
+    // Deleting a large provider leaves its pages on SQLite's freelist: reusable, but not returned
+    // to the host. This only nudges — deletion has already succeeded and never starts compaction.
+    private async Task SuggestCompactionIfWorthwhileAsync()
+    {
+        try
+        {
+            var stats = await DatabaseStorage.GetStatsAsync(_cts.Token);
+            if (!stats.ShouldSuggestCompaction)
+                return;
+
+            Snackbar.Add(
+                $"Provider deleted. About {ResourceFactsPresentation.FormatBytes(stats.ReusableBytes)} of the database is reusable but has not been returned to the host.",
+                Severity.Info,
+                config =>
+                {
+                    config.Action = "Review database storage";
+                    config.RequireInteraction = false;
+                    config.VisibleStateDuration = 15000;
+                    config.OnClick = _ =>
+                    {
+                        Nav.NavigateTo("/settings?section=database");
+                        return Task.CompletedTask;
+                    };
+                });
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception)
+        {
+            // Purely advisory; never let a statistics failure surface after a successful delete.
         }
     }
 
