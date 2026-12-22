@@ -23,7 +23,7 @@ http://my.server:8080/get.php?username=alice&password=%MY_PASSWORD%
 
 If you want to evaluate M3Undle before entering provider credentials, [IPTV.org](https://github.com/iptv-org/iptv) publishes playlists of publicly available streams that require no account. They are useful for confirming that M3Undle can fetch a remote playlist, import channels, build a lineup, and proxy playback.
 
-Choose a smaller playlist for your country, language, category, or region from the official [IPTV.org playlist directory](https://github.com/iptv-org/iptv/blob/master/PLAYLISTS.md). For example, the United States country playlist is:
+Choose a smaller playlist for your country, language, category, or region from the official [IPTV.org playlist directory](https://github.com/iptv-org/iptv/blob/master/docs/en/playlists.md). For example, the United States country playlist is:
 
 ```text
 https://iptv-org.github.io/iptv/countries/us.m3u
