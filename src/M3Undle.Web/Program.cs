@@ -174,6 +174,9 @@ builder.Services.AddSingleton<EndpointUrlService>();
 builder.Services.AddSingleton<SecretEncryptionService>();
 builder.Services.AddSingleton<DestructiveOperationLock>();
 builder.Services.AddScoped<SqliteBackupService>();
+builder.Services.AddSingleton<M3Undle.Web.Application.Maintenance.DatabaseStorageService>();
+builder.Services.AddSingleton<M3Undle.Web.Application.Maintenance.IFreeSpaceProvider, M3Undle.Web.Application.Maintenance.DriveInfoFreeSpaceProvider>();
+builder.Services.AddSingleton<M3Undle.Web.Application.Maintenance.DatabaseCompactionService>();
 builder.Services.AddScoped<EncryptionRotationService>();
 builder.Services.AddSingleton<M3Undle.Web.Application.Backup.RestoreStateStore>();
 builder.Services.AddScoped<M3Undle.Web.Application.Backup.PortableBackupService>();
@@ -642,6 +645,7 @@ app.MapDiagnosticsApiEndpoints();
 app.MapEncryptionApiEndpoints();
 app.MapBackupApiEndpoints();
 app.MapRestoreApiEndpoints();
+app.MapDatabaseMaintenanceApiEndpoints();
 app.MapHealthChecks("/livez", new HealthCheckOptions
 {
     Predicate = _ => false,

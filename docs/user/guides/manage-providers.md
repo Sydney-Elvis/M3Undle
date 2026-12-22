@@ -55,6 +55,8 @@ The action icons expose tooltips:
 
 Do not use delete as a troubleshooting step. If you only need to stop using a source temporarily, disable it instead.
 
+Deleting a large provider frees database space for M3Undle to reuse, but the database file does not shrink on its own. See [Database Maintenance](database-maintenance.md) to return the space to the host.
+
 ## Preview current provider content
 
 Select **Preview** to fetch the latest provider lineup without publishing it. The preview area displays **Sample Size**, **Group Filter**, progress, and **Cancel** while the fetch is running.

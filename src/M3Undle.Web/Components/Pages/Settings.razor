@@ -111,6 +111,12 @@
                        Variant="@(_section == "backup" ? Variant.Filled : Variant.Text)"
                        Color="@(_section == "backup" ? Color.Primary : Color.Default)"
                        OnClick="@(() => NavigateToSection("backup"))"><span style="white-space:nowrap">Backup &amp; Restore</span></MudButton>
+
+            <MudButton FullWidth="true" Class="justify-start mb-1"
+                       StartIcon="@Icons.Material.Filled.Storage"
+                       Variant="@(_section == "database" ? Variant.Filled : Variant.Text)"
+                       Color="@(_section == "database" ? Color.Primary : Color.Default)"
+                       OnClick="@(() => NavigateToSection("database"))">Database</MudButton>
         </MudStack>
     </MudPaper>
 
@@ -1375,6 +1381,14 @@
             </MudPaper>
         }
 
+        @* ════════════════════════════════════════ DATABASE ═══════════════ *@
+        @if (_section == "database")
+        {
+            <MudPaper Elevation="1" Class="pa-6">
+                <DatabaseMaintenanceSection />
+            </MudPaper>
+        }
+
     </div>
 </div>
 
@@ -1516,7 +1530,7 @@
         {
             var requested = sectionParam.ToString().ToLowerInvariant();
             if (requested is "schedule" or "security" or "streaming" or "hdhr"
-                         or "endpoints" or "integrations" or "observability" or "system" or "notifications" or "backup")
+                         or "endpoints" or "integrations" or "observability" or "system" or "notifications" or "backup" or "database")
                 _section = requested;
         }
 

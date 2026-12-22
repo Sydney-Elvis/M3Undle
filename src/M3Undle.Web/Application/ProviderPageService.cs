@@ -1,5 +1,6 @@
 using M3Undle.Core.M3u;
 using M3Undle.Web.Application.Epg;
+using M3Undle.Web.Application.Maintenance;
 using M3Undle.Web.Contracts.Providers;
 using M3Undle.Web.Data;
 using M3Undle.Web.Data.Entities;
@@ -17,6 +18,7 @@ public sealed class ProviderPageService(
     SecretEncryptionService encryption,
     IRefreshTrigger refreshTrigger,
     AppEventBus eventBus,
+    DatabaseCompactionService databaseCompaction,
     ILogger<ProviderPageService> logger)
 {
     public async Task<(List<ProfileListItemDto> Profiles, List<ProviderDto> Providers)> GetPageDataAsync(CancellationToken cancellationToken)
@@ -434,6 +436,9 @@ public sealed class ProviderPageService(
 
     public async Task<string?> DeleteProviderAsync(string providerId, CancellationToken cancellationToken)
     {
+        if (databaseCompaction.IsRunning)
+            return "A database compaction is in progress. Please wait for it to finish before deleting a provider.";
+
         if (refreshTrigger.IsRefreshing)
             return "A snapshot refresh is currently in progress. Please wait for it to finish before deleting a provider.";
 
