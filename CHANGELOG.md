@@ -4,6 +4,39 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 
 ---
 
+## [v1.1.0] — 2026-12-21
+
+Adds database compaction. Deleting a large provider frees space inside the SQLite database for M3Undle to reuse, but the file never shrank on its own; you can now see how much is reclaimable and give it back to the host from the UI.
+
+### Added
+
+- **Settings → Database**: shows the database file size, write-ahead log, space in use, and reusable space not yet returned to the host, plus the result of the last compaction
+- **Compact database**: an administrator action (with a confirmation dialog) that rebuilds the database to return unused space to the host. It runs in the background, so closing the page or losing the connection does not interrupt it, and the page shows progress by phase and elapsed time
+- **Safety**: before compacting, M3Undle checks free space on both the data volume and the temporary-file volume, takes a recovery checkpoint, and verifies the database. The checkpoint is deleted once the compacted database verifies; if anything fails after the rebuild begins it is kept and its path is reported. A compaction interrupted by a restart is reported as **Interrupted**, never as succeeded
+- While compaction runs, a second compaction, provider deletion, backup, restore, key rotation, and provider and series refreshes are refused with a clear message instead of being queued. Streams keep playing; writes such as stream-health history can be dropped for the duration
+- Deleting a provider shows a link to Settings → Database when at least 500 MB and half the database file is reusable, and a **DB space reclaimable** chip appears in the footer. Deleting a provider never starts a compaction itself. **System → Resources** has a matching **Database file** card
+- `GET /api/v1/maintenance/database` and `POST /api/v1/maintenance/database/compact` for the same operations (UiAccess policy; rate limited)
+- New **Database Maintenance** guide in the documentation site
+
+### Upgrade notes
+
+- No database migration. The last compaction result is stored in `database-compaction.json` in the data directory
+- Compaction needs roughly twice the occupied database size free on the data volume, and the occupied size free in the temporary directory. In Docker that is usually inside the container, not on the `/data` volume; set `SQLITE_TMPDIR` to move it
+
+### Testing
+
+- Added coverage for storage statistics and thresholds, the compaction run and its failure paths, free-space checks, and the maintenance API
+- Added a database-maintenance suite to the lab covering the host-visible shrink, the exclusion guards over HTTP, live streams during compaction, unchanged published output, and restart recovery
+
+**Container images**
+
+```text
+ghcr.io/sydney-elvis/m3undle:v1.1.0
+ghcr.io/sydney-elvis/m3undle:latest
+```
+
+---
+
 ## [v1.0.0] — 2026-12-10
 
 First stable release. Everything that shipped across alpha and beta is now the supported v1 feature set; this release also removes a leftover API endpoint that promised behavior that no longer exists and fixes Xtream series episode numbering.
