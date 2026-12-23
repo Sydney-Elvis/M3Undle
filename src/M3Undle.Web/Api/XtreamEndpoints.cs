@@ -1,3 +1,4 @@
+using M3Undle.Core.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -918,7 +919,7 @@ public static class XtreamEndpoints
             return;
         }
 
-        logger.LogDebug("HLS segment proxy: key={StreamKey} upstream={UpstreamUrl}", streamKey, upstreamUrl);
+        logger.LogDebug("HLS segment proxy: key={StreamKey} upstream={UpstreamUrl}", streamKey, UrlRedactor.RedactToOrigin(upstreamUrl));
 
         var xtreamUser = context.Request.RouteValues["xtreamUser"]?.ToString() ?? string.Empty;
         var xtreamPass = context.Request.RouteValues["xtreamPass"]?.ToString() ?? string.Empty;

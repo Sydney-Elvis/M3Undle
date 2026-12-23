@@ -1,4 +1,5 @@
 using M3Undle.Core.M3u;
+using M3Undle.Core.Net;
 using M3Undle.Web.Application.Epg;
 using M3Undle.Web.Application.Maintenance;
 using M3Undle.Web.Contracts.Providers;
@@ -1053,18 +1054,5 @@ public sealed class ProviderPageService(
     }
 
     private static string? RedactStreamUrl(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value) || !Uri.TryCreate(value, UriKind.Absolute, out var uri))
-            return null;
-
-        var builder = new UriBuilder(uri)
-        {
-            UserName = string.Empty,
-            Password = string.Empty,
-            Query = string.Empty,
-            Fragment = string.Empty,
-        };
-
-        return builder.Uri.GetLeftPart(UriPartial.Path);
-    }
+        => UrlRedactor.RedactAbsoluteUrlOrNull(value);
 }

@@ -30,10 +30,9 @@ These namespaces are the accepted package surface for the first private Core pac
 | `M3Undle.Core.Filtering` | `PlaylistGroupFilter`, `PlaylistGroupFilterResult` | Group-based playlist filtering. |
 | `M3Undle.Core.IO` | `GroupSelectionFile`, `GroupSelectionFile.GroupSelection`, `GroupsFileValidator`, `GroupsFileValidator.ValidationResult` | Group selection file parsing and validation. |
 | `M3Undle.Core.Providers` | `ProviderRequestHeader`, `ProviderRequestHeaders`, `NormalizedProviderChannel`, `ProviderChannelNormalizer`, `XtreamProviderUrls` | Provider channel normalization, request header parsing, stream URL normalization, and Xtream URL construction. |
-| `M3Undle.Core.Net` | `UrlRedactor` | URL redaction helpers for logs and diagnostics. |
+| `M3Undle.Core.Net` | `UrlRedactor` | URL redaction for logs, diagnostics and previews. `RedactUrl` keeps the path but masks an Xtream login in it; `RedactToOrigin` keeps only scheme, host and port. |
 | `M3Undle.Core.Epg` | `XmltvParser`, `EpgCatalogue`, `EpgChannelRecord`, `EpgProgrammeRecord`, `EpgChannelIndex`, `EpgChannelMatch`, `EpgChannelMatchCandidate`, `EpgChannelMatcher`, `EpgCoverageAnalyzer`, `EpgWindowCoverageAnalyzer`, `EpgInterval`, `EpgWindowCoverageResult` | XMLTV parsing, EPG catalogue modeling, channel matching, any-overlap coverage checks, and continuous future-window coverage evaluation. |
 | `M3Undle.Core.Events` | `EventChannelClassifier`, `EventChannelClassification` | Event and PPV channel classification. |
-| `M3Undle.Core.MpegTs` | `MpegTsBoundaryScanner`, `MpegTsPacketBatch`, `MpegTsStartupKind` | MPEG-TS startup/boundary detection helpers. |
 
 ## Excluded From Core Package Surface
 
@@ -43,6 +42,7 @@ The following behavior is intentionally not Core public API:
 - default CLI `HttpClient` construction
 - atomic output file writing for CLI commands
 - terminal progress rendering and diagnostics formatting
+- MPEG-TS startup/boundary detection (`M3Undle.Core.MpegTs`): internal, shared only with Web, because no package consumer uses it. It can be made public later without a breaking change
 - unused channel catalogue abstractions that have no current Web/CLI/Core tests
 
 The CLI owns the command fetch/write adapters. They live in the separate `m3undle-cli` repo and are internal implementation details there.

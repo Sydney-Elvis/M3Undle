@@ -4,6 +4,22 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 
 ---
 
+## [Unreleased]
+
+### Security
+
+- **Provider logins no longer appear in logs or the provider preview.** HLS playback wrote the full provider URL to the log, and the provider preview showed Xtream stream URLs with the username and password in the path. HLS and webhook log lines now show only the scheme, host and port, and the preview masks the login. If you have shared M3Undle logs that include HLS playback, consider changing that provider's password
+
+### Fixed
+
+- A stray quote in an M3U channel's attributes no longer leaves the channel without its name, or with attribute text as its name. An affected channel gets its real name on the next refresh, which also gives it a new stream key
+
+### Core package
+
+- `M3Undle.Core` is now versioned `1.0.0-beta.2`. `UrlRedactor.RedactToOrigin` is new, and the MPEG-TS types are no longer public because only M3Undle itself uses them
+
+---
+
 ## [v1.1.0] — 2026-12-21
 
 Adds database compaction. Deleting a large provider frees space inside the SQLite database for M3Undle to reuse, but the file never shrank on its own; you can now see how much is reclaimable and give it back to the host from the UI.
