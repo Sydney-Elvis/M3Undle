@@ -785,8 +785,10 @@ public static class CompatibilityEndpoints
                         await tunerAcquire.PriorSubscriber.CompleteAsync(SubscriberDisconnectReason.Retuned);
                 }
 
-                var session = await channelSessionManager.GetOrCreateAsync(resolved.SourceDescriptor, cancellationToken);
-                subscriber = await session.AttachSubscriberAsync(context, cancellationToken);
+                var attachment = await channelSessionManager.AttachAsync(
+                    resolved.SourceDescriptor, resolved.Candidates, context, cancellationToken);
+                var session = attachment.Session;
+                subscriber = attachment.Subscriber;
                 generatedHlsSessionManager.NotifyDirectClientActive(
                     subscriber.RemoteIp,
                     subscriber.UserAgent,

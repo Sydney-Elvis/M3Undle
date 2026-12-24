@@ -215,6 +215,7 @@ builder.Services.Configure<ClientEndpointAccessOptions>(builder.Configuration.Ge
 builder.Services.Configure<StreamProxyOptions>(builder.Configuration.GetSection("M3Undle:Streaming"));
 builder.Services.Configure<BufferOptions>(builder.Configuration.GetSection("M3Undle:Streaming:Buffer"));
 builder.Services.Configure<ReconnectOptions>(builder.Configuration.GetSection("M3Undle:Streaming:Reconnect"));
+builder.Services.Configure<SourceFailoverOptions>(builder.Configuration.GetSection("M3Undle:Streaming:SourceFailover"));
 builder.Services.Configure<GeneratedHlsOptions>(builder.Configuration.GetSection("M3Undle:Streaming:GeneratedHls"));
 builder.Services.Configure<CleanRelayOptions>(builder.Configuration.GetSection("M3Undle:Streaming:CleanRelay"));
 builder.Services.Configure<ObservabilityOptions>(builder.Configuration.GetSection("M3Undle:Observability"));

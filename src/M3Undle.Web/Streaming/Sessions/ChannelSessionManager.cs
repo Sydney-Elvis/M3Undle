@@ -5,6 +5,7 @@ using M3Undle.Web.Streaming.Configuration;
 using M3Undle.Web.Streaming.Models;
 using M3Undle.Web.Observability;
 using M3Undle.Web.Streaming.Observability;
+using M3Undle.Web.Streaming.Subscribers;
 using M3Undle.Web.Streaming.Upstream;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
@@ -14,6 +15,7 @@ namespace M3Undle.Web.Streaming.Sessions;
 public sealed class ChannelSessionManager : IHostedService, IDisposable
 {
     private readonly BufferOptions _bufferOptions;
+    private readonly SourceFailoverOptions _failoverOptions;
     private readonly StreamProxyOptions _proxyOptions;
     private readonly ReconnectOptions _reconnectOptions;
     private readonly UpstreamStreamConnector _upstreamConnector;
@@ -36,6 +38,7 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
     private CancellationTokenSource? _hlsSweepCts;
     private Task? _hlsSweepTask;
     private const int DefaultAdmissionRetryAfterSeconds = 30;
+    private static readonly TimeSpan JoinedSessionWaitMargin = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan DefaultHlsSlotTtl = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan DefaultHlsSlotSweepInterval = TimeSpan.FromSeconds(15);
 
@@ -53,8 +56,10 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
         IEventService eventService,
         ILoggerFactory loggerFactory,
         TimeProvider timeProvider,
-        M3UndleMetrics? metrics = null)
+        M3UndleMetrics? metrics = null,
+        IOptions<SourceFailoverOptions>? failoverOptions = null)
     {
+        _failoverOptions = failoverOptions?.Value ?? new SourceFailoverOptions();
         _bufferOptions = bufferOptions.Value;
         _proxyOptions = proxyOptions.Value;
         _reconnectOptions = reconnectOptions.Value;
@@ -245,6 +250,77 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
             await preemptionTask.WaitAsync(ct);
         }
     }
+
+    // Attaches a viewer to the first source that starts. Without candidates this is the plain
+    // single-source path, with its reconnect loop.
+    public async Task<SourceAttachment> AttachAsync(
+        StreamSourceDescriptor source,
+        IReadOnlyList<StreamSourceDescriptor>? candidates,
+        HttpContext context,
+        CancellationToken ct)
+    {
+        if (candidates is null)
+        {
+            var only = await GetOrCreateAsync(source, ct);
+            return new SourceAttachment(only, await only.AttachSubscriberAsync(context, ct), source);
+        }
+
+        var started = _timeProvider.GetTimestamp();
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            var remaining = _failoverOptions.TotalTimeout - _timeProvider.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero)
+                break;
+
+            // The last source may use whatever is left of the total.
+            var budget = i == candidates.Count - 1 || remaining < _failoverOptions.AttemptTimeout
+                ? remaining
+                : _failoverOptions.AttemptTimeout;
+            var candidate = candidates[i] with { StartupBudget = budget };
+
+            using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            // The attempt ends itself at its budget, releasing the upstream and recording the
+            // cooldown. This only stops waiting on a joined session that has no budget.
+            waitCts.CancelAfter(remaining + JoinedSessionWaitMargin);
+            try
+            {
+                var session = await GetOrCreateAsync(candidate, ct);
+                return new SourceAttachment(session, await session.AttachSubscriberAsync(context, waitCts.Token), candidate);
+            }
+            catch (Exception ex) when (CanTryNextSource(ex, ct))
+            {
+                _logger.LogWarning(
+                    "Source {SourceNumber} of {SourceCount} for '{DisplayName}' ({ProviderId}) did not start: {Reason}",
+                    i + 1,
+                    candidates.Count,
+                    candidate.DisplayName,
+                    candidate.ProviderId,
+                    ex.Message);
+            }
+        }
+
+        ct.ThrowIfCancellationRequested();
+
+        var retryAfter = candidates
+            .Select(x => _strikeStore.IsCoolingDown(x.SessionKey, out var left) ? left : (TimeSpan?)null)
+            .Min() ?? TimeSpan.FromSeconds(DefaultAdmissionRetryAfterSeconds);
+
+        throw new StreamAdmissionException(
+            "No source for this channel could be started.",
+            StreamAdmissionFailureKind.Cooldown,
+            StatusCodes.Status503ServiceUnavailable,
+            retryAfterSeconds: Math.Max(1, (int)Math.Ceiling(Math.Min(DefaultAdmissionRetryAfterSeconds, retryAfter.TotalSeconds))));
+    }
+
+    private static bool CanTryNextSource(Exception ex, CancellationToken ct)
+        => !ct.IsCancellationRequested
+           && ex switch
+           {
+               // The server-wide limit applies to every source alike.
+               StreamAdmissionException admission => admission.FailureKind != StreamAdmissionFailureKind.MaxConcurrentSessions,
+               UpstreamConnectException or TimeoutException or OperationCanceledException => true,
+               _ => false,
+           };
 
     public void CheckAdmission(StreamSourceDescriptor source)
     {
@@ -966,3 +1042,8 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
         }
     }
 }
+
+public sealed record SourceAttachment(
+    ChannelStreamSession Session,
+    SubscriberConnection Subscriber,
+    StreamSourceDescriptor Source);

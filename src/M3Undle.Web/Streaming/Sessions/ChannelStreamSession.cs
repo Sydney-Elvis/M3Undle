@@ -411,7 +411,14 @@ public sealed class ChannelStreamSession : IAsyncDisposable
                         _sessionCts.Token);
                     PublishSnapshots();
 
-                    await using var upstream = await _upstreamConnector.ConnectAsync(_source, _currentRecoveryPolicy, _sessionCts.Token);
+                    using var startupCts = CancellationTokenSource.CreateLinkedTokenSource(_sessionCts.Token);
+                    if (IsStartingBounded)
+                        startupCts.CancelAfter(_source.StartupBudget!.Value);
+
+                    await using var upstream = await _upstreamConnector.ConnectAsync(_source, _currentRecoveryPolicy, startupCts.Token);
+                    var media = IsStartingBounded
+                        ? await StartupMediaValidator.ValidateAsync(upstream.Stream, startupCts.Token)
+                        : upstream.Stream;
                     _lastUpstreamStatusCode = upstream.StatusCode;
                     _contentType = upstream.ContentType;
                     _cacheControl = upstream.Response?.Headers.CacheControl?.ToString();
@@ -494,7 +501,7 @@ public sealed class ChannelStreamSession : IAsyncDisposable
                         _contentType ?? "unknown");
 
                     PublishSnapshots();
-                    await ReadFromUpstreamAsync(upstream, _sessionCts.Token);
+                    await ReadFromUpstreamAsync(media, _sessionCts.Token);
 
                     throw new UpstreamConnectException(
                         "Upstream stream ended.",
@@ -532,6 +539,12 @@ public sealed class ChannelStreamSession : IAsyncDisposable
                         reconnectAttempt);
                     SetState(SessionState.Reconnecting);
                     PublishSnapshots();
+
+                    if (IsStartingBounded)
+                    {
+                        await FailStartupAsync(kind, ex);
+                        break;
+                    }
 
                     if (ShouldCooldownImmediately(kind))
                     {
@@ -654,7 +667,7 @@ public sealed class ChannelStreamSession : IAsyncDisposable
         }
     }
 
-    private async Task ReadFromUpstreamAsync(UpstreamConnection upstream, CancellationToken ct)
+    private async Task ReadFromUpstreamAsync(Stream upstream, CancellationToken ct)
     {
         var readBuffer = new byte[Math.Max(188, _bufferOptions.ReadChunkSizeBytes)];
         Task<int>? pendingReadTask = null;
@@ -665,7 +678,7 @@ public sealed class ChannelStreamSession : IAsyncDisposable
         {
             while (!ct.IsCancellationRequested)
             {
-                pendingReadTask ??= upstream.Stream
+                pendingReadTask ??= upstream
                     .ReadAsync(readBuffer.AsMemory(0, readBuffer.Length), stallCts.Token)
                     .AsTask();
 
@@ -1956,6 +1969,36 @@ public sealed class ChannelStreamSession : IAsyncDisposable
     private void SetState(SessionState state)
     {
         _state = state;
+    }
+
+    private bool IsStartingBounded
+        => _source.StartupBudget is not null && !_headersReadyTcs.Task.IsCompleted;
+
+    // Ends a bounded attempt so the next source can be tried. Authentication and not-found
+    // failures do not cool down, matching how a single-source channel treats them.
+    private async Task FailStartupAsync(UpstreamFailureKind kind, Exception ex)
+    {
+        if (!IsFatal(kind))
+        {
+            var cooldown = ResolveCooldownDuration(kind, ex);
+            _lastCooldownSeconds = cooldown.TotalSeconds;
+            _strikeStore.RecordStrike(Key, cooldown);
+            RecordDiagnostic(
+                StreamDiagnosticEventKind.CooldownRecorded,
+                upstreamFailureKind: kind,
+                httpStatusCode: _lastUpstreamStatusCode,
+                cooldownSeconds: cooldown.TotalSeconds,
+                message: "Upstream cooldown recorded after a failed startup attempt.");
+        }
+
+        MarkPendingStopTrigger("upstream_fault");
+        LogStopTrigger("upstream_fault", subscriberDisconnectReason: kind.ToString());
+        SetState(SessionState.Faulted);
+
+        // Leave the manager before waking the waiting viewer, so this attempt no longer
+        // counts against a stream limit when the next source is admitted.
+        await _onClosed(Key, this);
+        _headersReadyTcs.TrySetException(new UpstreamConnectException("Source did not start.", kind, _lastUpstreamStatusCode, ex));
     }
 
     private bool IsFatal(UpstreamFailureKind kind)

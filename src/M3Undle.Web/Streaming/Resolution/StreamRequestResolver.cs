@@ -61,13 +61,45 @@ public sealed class StreamRequestResolver(ApplicationDbContext db, ILogger<Strea
             return StreamResolveResult.SuccessDirect(entry);
         }
 
-        var providerIsBound = await db.ProfileProviders
-            .AsNoTracking()
-            .AnyAsync(x => x.ProfileId == access.Binding.ActiveProfileId
-                           && x.ProviderId == providerId
-                           && x.Enabled
-                           && x.Provider.Enabled, ct);
-        if (!providerIsBound)
+        providerChannelId = string.IsNullOrWhiteSpace(providerChannelId)
+            ? $"snapshot:{entry.StreamKey}"
+            : providerChannelId;
+
+        // Source order is read on every tune, so a change applies without a rebuild.
+        var assigned = routeMode == StreamRouteMode.SharedLiveSession
+            ? await ReadAssignedSourcesAsync(access.Binding.ActiveProfileId, providerChannelId, ct)
+            : [];
+        var hasBackups = assigned.Count > 1;
+        var sources = hasBackups ? assigned : [new ProviderChannelLookup(providerId, providerChannelId, streamUrl)];
+
+        var descriptors = new List<StreamSourceDescriptor>(sources.Count);
+        foreach (var source in sources)
+        {
+            var provider = await db.ProfileProviders
+                .AsNoTracking()
+                .Where(x => x.ProfileId == access.Binding.ActiveProfileId
+                            && x.ProviderId == source.ProviderId
+                            && x.Enabled
+                            && x.Provider.Enabled)
+                .Select(x => new { x.Provider.MaxConcurrentStreams, x.Provider.ForceMpegTs })
+                .FirstOrDefaultAsync(ct);
+            if (provider is null)
+                continue;
+
+            descriptors.Add(new StreamSourceDescriptor(
+                ProfileId: access.Binding.ActiveProfileId,
+                ProviderId: source.ProviderId,
+                ProviderChannelId: source.ProviderChannelId,
+                StreamUrl: source.StreamUrl,
+                DisplayName: entry.DisplayName,
+                RequestedRoute: context.Request.Path.Value ?? "/stream",
+                UserAgent: context.Request.Headers.UserAgent.ToString(),
+                RemoteIp: RemoteIpAddressFormatter.Format(context.Connection.RemoteIpAddress),
+                TunerLimit: provider.MaxConcurrentStreams is > 0 ? provider.MaxConcurrentStreams : null,
+                ForceMpegTs: provider.ForceMpegTs));
+        }
+
+        if (descriptors.Count == 0)
         {
             // A known-but-disabled provider must not degrade to an unmonitored, uncapped
             // direct relay: reject so admission and monitoring guarantees stay intact.
@@ -80,34 +112,38 @@ public sealed class StreamRequestResolver(ApplicationDbContext db, ILogger<Strea
                 "The provider for this stream is not enabled for the active profile.");
         }
 
-        providerChannelId = string.IsNullOrWhiteSpace(providerChannelId)
-            ? $"snapshot:{entry.StreamKey}"
-            : providerChannelId;
-
-        var providerMeta = await db.Providers
-            .AsNoTracking()
-            .Where(x => x.ProviderId == providerId)
-            .Select(x => new { x.MaxConcurrentStreams, x.ForceMpegTs })
-            .FirstOrDefaultAsync(ct);
-
-        var descriptor = new StreamSourceDescriptor(
-            ProfileId: access.Binding.ActiveProfileId,
-            ProviderId: providerId,
-            ProviderChannelId: providerChannelId,
-            StreamUrl: streamUrl,
-            DisplayName: entry.DisplayName,
-            RequestedRoute: context.Request.Path.Value ?? "/stream",
-            UserAgent: context.Request.Headers.UserAgent.ToString(),
-            RemoteIp: RemoteIpAddressFormatter.Format(context.Connection.RemoteIpAddress),
-            TunerLimit: providerMeta?.MaxConcurrentStreams is > 0 ? providerMeta.MaxConcurrentStreams : null,
-            ForceMpegTs: providerMeta?.ForceMpegTs ?? false);
+        var descriptor = descriptors[0];
 
         return routeMode switch
         {
-            StreamRouteMode.SharedLiveSession => StreamResolveResult.SuccessShared(entry, descriptor),
+            StreamRouteMode.SharedLiveSession => StreamResolveResult.SuccessShared(entry, descriptor)
+                with { Candidates = hasBackups ? descriptors : null },
             StreamRouteMode.DirectRelayWithDescriptor => StreamResolveResult.SuccessDirect(entry, descriptor),
             _ => StreamResolveResult.SuccessDirect(entry),
         };
+    }
+
+    private async Task<List<ProviderChannelLookup>> ReadAssignedSourcesAsync(
+        string profileId,
+        string providerChannelId,
+        CancellationToken ct)
+    {
+        var channelId = await db.ChannelSources
+            .AsNoTracking()
+            .Where(x => x.ProviderChannelId == providerChannelId && x.Channel.ProfileId == profileId && x.Channel.Enabled)
+            .OrderBy(x => x.Priority)
+            .Select(x => x.ChannelId)
+            .FirstOrDefaultAsync(ct);
+
+        if (channelId is null)
+            return [];
+
+        return await db.ChannelSources
+            .AsNoTracking()
+            .Where(x => x.ChannelId == channelId && x.Enabled && x.ProviderChannel.Active)
+            .OrderBy(x => x.Priority)
+            .Select(x => new ProviderChannelLookup(x.ProviderId, x.ProviderChannelId, x.ProviderChannel.StreamUrl))
+            .ToListAsync(ct);
     }
 
     private async Task<ProviderChannelLookup?> ResolveProviderChannelAsync(ChannelIndexEntry entry, CancellationToken ct)
@@ -199,6 +235,9 @@ public sealed record StreamResolveResult(
     ChannelIndexEntry? Entry,
     StreamSourceDescriptor? SourceDescriptor)
 {
+    // Set when the channel has backup sources; SourceDescriptor is then the first of them.
+    public IReadOnlyList<StreamSourceDescriptor>? Candidates { get; init; }
+
     public static StreamResolveResult Fail(int statusCode, string message)
         => new(false, false, statusCode, message, null, null);
 
