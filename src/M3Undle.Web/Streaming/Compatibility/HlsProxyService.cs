@@ -1,3 +1,4 @@
+using M3Undle.Core.Net;
 using System.Text;
 using M3Undle.Web.Application;
 using M3Undle.Web.Data;
@@ -64,7 +65,7 @@ public sealed class HlsProxyService(
                     "HLS manifest fetch returned {Status} for '{Channel}' — upstream: {Url}",
                     (int)response.StatusCode,
                     sourceDescriptor.DisplayName,
-                    upstreamM3u8Url);
+                    UrlRedactor.RedactToOrigin(upstreamM3u8Url));
                 return null;
             }
 
@@ -80,7 +81,7 @@ public sealed class HlsProxyService(
             logger.LogInformation(
                 "HLS manifest fetched for '{Channel}' via {Url}",
                 sourceDescriptor.DisplayName,
-                upstreamM3u8Url);
+                UrlRedactor.RedactToOrigin(upstreamM3u8Url));
 
             var manifestUri = response.RequestMessage?.RequestUri ?? new Uri(upstreamM3u8Url);
             return manifestRewriter.Rewrite(content, manifestUri, segUri =>
@@ -89,13 +90,13 @@ public sealed class HlsProxyService(
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             logger.LogWarning("HLS manifest fetch timed out for '{Channel}' — {Url}",
-                sourceDescriptor.DisplayName, upstreamM3u8Url);
+                sourceDescriptor.DisplayName, UrlRedactor.RedactToOrigin(upstreamM3u8Url));
             return null;
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "HLS manifest fetch failed for '{Channel}' — {Url}",
-                sourceDescriptor.DisplayName, upstreamM3u8Url);
+                sourceDescriptor.DisplayName, UrlRedactor.RedactToOrigin(upstreamM3u8Url));
             return null;
         }
     }
@@ -183,7 +184,7 @@ public sealed class HlsProxyService(
         }
         catch (HttpRequestException ex)
         {
-            logger.LogWarning(ex, "HLS segment proxy request failed for {Url}", upstreamUrl);
+            logger.LogWarning(ex, "HLS segment proxy request failed for {Url}", UrlRedactor.RedactToOrigin(upstreamUrl));
             if (!context.Response.HasStarted)
                 context.Response.StatusCode = StatusCodes.Status502BadGateway;
         }

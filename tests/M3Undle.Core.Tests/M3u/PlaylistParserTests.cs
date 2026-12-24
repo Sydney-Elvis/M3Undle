@@ -104,4 +104,21 @@ public sealed class PlaylistParserTests
         Assert.AreEqual("https://example.com/a.m3u8", doc.Entries[0].Url);
         Assert.AreEqual("https://example.com/b.m3u8", doc.Entries[1].Url);
     }
+
+    [TestMethod]
+    [DataRow("#EXTINF:-1 tvg-id=\"a.us\" tvg-name=\"Example\"\" group-title=\"News\",Example HD", "Example HD")]
+    [DataRow("#EXTINF:-1 tvg-name=\"The \"Big, Show\" group-title=\"News\",Example HD", "Example HD")]
+    [DataRow("#EXTINF:-1 tvg-name=\"Example group-title=\"News\",Example, The Channel", "Example, The Channel")]
+    [DataRow("#EXTINF:-1 \",Example HD", "Example HD")]
+    public void Parse_StrayQuoteInAttributes_KeepsTheTitle(string line, string expected)
+        => Assert.AreEqual(expected, _parser.Parse($"#EXTM3U\n{line}\nhttp://example.invalid/1.ts").Entries.Single().Title);
+
+    [TestMethod]
+    [DataRow("#EXTINF:-1 tvg-id=\"a, b\" group-title=\"News\",Example, The Channel", "Example, The Channel")]
+    [DataRow("#EXTINF:-1 group-title=\"News\",The \"Example\" Show", "The \"Example\" Show")]
+    [DataRow("#EXTINF:-1,", "")]
+    [DataRow("#EXTINF:-1 group-title=\"News, Local\"", "")]
+    [DataRow("#EXTINF:-1", "")]
+    public void Parse_WellFormedLine_TitleIsUnchanged(string line, string expected)
+        => Assert.AreEqual(expected, _parser.Parse($"#EXTM3U\n{line}\nhttp://example.invalid/1.ts").Entries.Single().Title);
 }

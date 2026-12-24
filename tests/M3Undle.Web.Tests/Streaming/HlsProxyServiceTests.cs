@@ -4,6 +4,7 @@ using M3Undle.Web.Streaming.Compatibility;
 using M3Undle.Web.Streaming.Models;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -89,6 +90,57 @@ public sealed class HlsProxyServiceTests
         Assert.IsNotNull(rewritten);
         StringAssert.Contains(rewritten, "https://proxy.test/hls/key/proxy?username=user&password=pass&u=");
         Assert.IsFalse(rewritten.Contains("?username=user&password=pass?u=", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    [DataRow(HttpStatusCode.OK)]
+    [DataRow(HttpStatusCode.Forbidden)]
+    [DataRow(null)]
+    public async Task FetchAndRewriteManifestAsync_NeverLogsTheProviderLogin(HttpStatusCode? status)
+    {
+        const string url = "http://upstream.test:8080/live/alice/s3cret/101.m3u8?token=s3cret";
+        var logger = new CollectingLogger();
+        var service = new HlsProxyService(
+            new FakeHttpClientFactory(new StatusResponseHandler(status)),
+            new FailIfUsedServiceScopeFactory(),
+            new HlsManifestRewriter(),
+            logger);
+        var descriptor = new StreamSourceDescriptor(
+            ProfileId: "profile-1",
+            ProviderId: string.Empty,
+            ProviderChannelId: "provider-channel-1",
+            StreamUrl: url,
+            DisplayName: "Test Channel",
+            RequestedRoute: "/live/test",
+            UserAgent: null,
+            RemoteIp: null);
+
+        await service.FetchAndRewriteManifestAsync([url], descriptor, "https://proxy.test/hls/key/proxy", CancellationToken.None);
+
+        var log = string.Join("\n", logger.Lines);
+        StringAssert.Contains(log, "http://upstream.test:8080");
+        Assert.IsFalse(log.Contains("alice", StringComparison.Ordinal), log);
+        Assert.IsFalse(log.Contains("s3cret", StringComparison.Ordinal), log);
+    }
+
+    private sealed class CollectingLogger : ILogger<HlsProxyService>
+    {
+        public List<string> Lines { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => Lines.Add($"{formatter(state, exception)} {exception}");
+    }
+
+    private sealed class StatusResponseHandler(HttpStatusCode? status) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => status is { } code
+                ? Task.FromResult(new HttpResponseMessage(code) { Content = new StringContent("#EXTM3U\nsegment.ts"), RequestMessage = request })
+                : throw new HttpRequestException("Connection refused");
     }
 
     private sealed class StaticResponseHandler(string body) : HttpMessageHandler

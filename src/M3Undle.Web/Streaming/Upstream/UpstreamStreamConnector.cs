@@ -1,3 +1,4 @@
+using M3Undle.Core.Net;
 using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Text;
@@ -81,7 +82,7 @@ public sealed class UpstreamStreamConnector(
             logger.LogWarning(
                 "FFmpeg HLS relay startup failed for '{DisplayName}' using candidate '{HlsUrl}'. Falling back to direct HTTP.",
                 source.DisplayName,
-                hlsCandidates[0]);
+                UrlRedactor.RedactToOrigin(hlsCandidates[0]));
         }
 
         var relayDecision = recoveryPolicy is null

@@ -1,6 +1,6 @@
 namespace M3Undle.Core.MpegTs;
 
-public static class MpegTsTimestamp
+internal static class MpegTsTimestamp
 {
     public const long Wrap = 1L << 33;
 

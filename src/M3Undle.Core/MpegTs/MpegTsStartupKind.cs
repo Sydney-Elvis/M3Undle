@@ -1,6 +1,6 @@
 namespace M3Undle.Core.MpegTs;
 
-public enum MpegTsStartupKind
+internal enum MpegTsStartupKind
 {
     None = 0,
     PacketBoundary = 1,
