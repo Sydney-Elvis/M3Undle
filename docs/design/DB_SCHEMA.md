@@ -230,7 +230,10 @@ Stable identity controlled by you (profile-scoped).
 - channel_id (PK, TEXT, uuid)
 - profile_id (FK profiles)
 - display_name (TEXT)
-- channel_number (INTEGER) -- authoritative tvg-chno
+- channel_number (INTEGER, nullable) -- last published tvg-chno; numbers are assigned by the mapping rules
+- origin_provider_channel_id (TEXT, nullable) -- provider channel this was first published from; not an FK, so it outlives the provider
+- placement_key (TEXT, nullable) -- `lineup`, or `custom:{custom_group_id}`
+- tvg_id (TEXT, nullable)
 - group_name (TEXT, nullable)
 - logo_url (TEXT, nullable)
 - enabled (INTEGER, 0/1)
@@ -240,11 +243,8 @@ Stable identity controlled by you (profile-scoped).
 - created_utc (TEXT)
 - updated_utc (TEXT)
 
-Optional unique:
-- (profile_id, channel_number)
-
 Indexes:
-- idx_canonical_channels_profile_number(profile_id, channel_number)
+- idx_canonical_channels_profile_origin(profile_id, origin_provider_channel_id, placement_key), unique where the origin is set
 - idx_canonical_channels_profile_enabled(profile_id, enabled)
 
 ---
@@ -434,6 +434,15 @@ Unique:
 Indexes:
 - idx_stream_keys_profile(profile_id, revoked)
 - idx_stream_keys_channel(channel_id)
+
+---
+
+### xtream_id_assignments
+Numeric Xtream IDs that must be kept because more than one item wants the same one. Schema only so far.
+- profile_id (PK, FK profiles)
+- kind (PK) -- `stream` or `series`
+- numeric_id (PK)
+- identity (TEXT)
 
 ---
 
@@ -684,8 +693,8 @@ Several schema fields and tables are present for forward-compatibility but are n
 - **Future:** Reserved for possible profile source strategies if user-facing behavior is added later.
 
 ### `profile_providers.priority`
-- **Current:** Ordering/preference metadata only. No user-facing provider-priority behavior is exposed.
-- **Future:** Reserved for profile source ordering if that behavior is introduced later.
+- **Current:** Order of the providers within a profile. A new binding goes last and editing a provider keeps its place. No UI exposes it yet.
+- **Future:** Order in which providers are combined into one lineup.
 
 ## Tables active in V1 (beyond the original design)
 
@@ -704,8 +713,8 @@ Several schema fields and tables are present for forward-compatibility but are n
 ## Tables reserved for future use
 
 ### `canonical_channels`
-- **Current:** Schema present, not populated. V1 snapshot build does not create canonical channels; stream keys are derived from stable channel properties directly (see `stream_keys` note below).
-- **Future:** User-facing stable channel identity that survives provider churn. Foundation for group inclusion, channel numbering, and DVR stability features.
+- **Current:** Populated by the snapshot build, one row per published live channel, to hold its stream key in `stream_keys`. The key is derived once, or adopted from the lineup already published, and then reused. Movies and episodes keep derived keys and have no row.
+- **Future:** Group inclusion, channel numbering, and DVR stability features.
 
 ### `channel_sources`
 - **Current:** Schema present, not populated.

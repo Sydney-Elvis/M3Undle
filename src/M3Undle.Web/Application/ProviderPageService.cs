@@ -216,7 +216,7 @@ public sealed class ProviderPageService(
             }
         }
 
-        ApplyProviderProfiles(db, provider.ProviderId, profileIdsToApply);
+        await ProfileProviderLinks.ApplyAsync(db, provider.ProviderId, profileIdsToApply, cancellationToken);
         try
         {
             await db.SaveChangesAsync(cancellationToken);
@@ -353,9 +353,7 @@ public sealed class ProviderPageService(
             provider.UserAgent = string.IsNullOrWhiteSpace(request.UserAgent) ? null : request.UserAgent.Trim();
         }
 
-        var existingLinks = await db.ProfileProviders.Where(x => x.ProviderId == providerId).ToListAsync(cancellationToken);
-        db.ProfileProviders.RemoveRange(existingLinks);
-        ApplyProviderProfiles(db, providerId, request.AssociateToProfileIds);
+        await ProfileProviderLinks.ApplyAsync(db, providerId, request.AssociateToProfileIds, cancellationToken);
 
         try
         {
@@ -774,26 +772,6 @@ public sealed class ProviderPageService(
             name = $"{baseName} {counter++}";
 
         return name;
-    }
-
-    private static void ApplyProviderProfiles(ApplicationDbContext db, string providerId, List<string>? profileIdsInput)
-    {
-        var profileIds = (profileIdsInput ?? [])
-            .Where(x => !string.IsNullOrWhiteSpace(x))
-            .Select(x => x.Trim())
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
-
-        for (var i = 0; i < profileIds.Count; i++)
-        {
-            db.ProfileProviders.Add(new ProfileProvider
-            {
-                ProviderId = providerId,
-                ProfileId = profileIds[i],
-                Priority = i + 1,
-                Enabled = true,
-            });
-        }
     }
 
     public (string BaseUrl, string Username, string Password)? ParseXtreamUrl(string url)

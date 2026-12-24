@@ -123,6 +123,9 @@ public sealed class SnapshotBuilder(
         }
     }
 
+    // Keeps custom group output names from colliding with provider group raw names.
+    private const string CustomGroupKeyPrefix = "\u0002cg\u001f";
+
     private sealed record LineupMetricDeltas(int Added, int Removed, int Renamed, int MappingChanges);
 
     private sealed record ProviderRefreshLink(
@@ -832,8 +835,6 @@ public sealed class SnapshotBuilder(
                         && x.Decision == LineupReviewSemantics.GroupDecisionInclude)
             .ToListAsync(cancellationToken);
 
-        // Use a separate key prefix so custom group output names never collide with provider group raw names
-        const string CustomGroupKeyPrefix = "\u0002cg\u001f";
         var customGroupOverrides = new Dictionary<string, Dictionary<string, ChannelOverride>>(StringComparer.Ordinal);
 
         foreach (var cg in customGroups)
@@ -905,6 +906,9 @@ public sealed class SnapshotBuilder(
             provider.IncludeSeries,
             provider.ProviderId);
 
+        await PublishedChannelIdentity.ApplyAsync(
+            db, profileId, channelIndex, prevSnapshot?.ChannelIndexPath, DateTime.UtcNow, cancellationToken);
+
         // Write snapshot files
         var snapshotId = Guid.NewGuid().ToString();
         var snapshotDir = GetSnapshotDir(snapshotId);
@@ -944,6 +948,9 @@ public sealed class SnapshotBuilder(
             {
                 logger.LogWarning(ex, "Failed to delete no-op snapshot directory {Dir}.", snapshotDir);
             }
+
+            // The first build after an upgrade changes nothing published but still has keys to store.
+            await db.SaveChangesAsync(cancellationToken);
 
             logger.LogInformation(
                 "No published change detected for profile {ProfileId} — keeping existing active snapshot {SnapshotId}.",
@@ -1295,7 +1302,18 @@ public sealed class SnapshotBuilder(
             TvgChno: tvgChno,
             ProviderChannelId: channel.ProviderChannelId,
             StreamUrl: channel.StreamUrl!,
-            ProviderId: providerId);
+            ProviderId: providerId,
+            PlacementKey: PlacementKeyFor(channel));
+    }
+
+    private static string? PlacementKeyFor(ChannelBuildData channel)
+    {
+        if (string.IsNullOrEmpty(channel.ProviderChannelId))
+            return null;
+
+        return channel.GroupTitle?.StartsWith(CustomGroupKeyPrefix, StringComparison.Ordinal) == true
+            ? PublishedChannelIdentity.CustomGroupPlacement(channel.GroupTitle[CustomGroupKeyPrefix.Length..])
+            : PublishedChannelIdentity.LineupPlacement;
     }
 
     // -------------------------------------------------------------------------
@@ -2720,7 +2738,7 @@ public sealed class SnapshotBuilder(
             providerId: providerId);
     }
 
-    private static string DeriveStreamKey(string stableKey, string profileId)
+    internal static string DeriveStreamKey(string stableKey, string profileId)
     {
         var input = Encoding.UTF8.GetBytes($"{stableKey}:{profileId}");
         var hash = SHA256.HashData(input);

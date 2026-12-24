@@ -14,4 +14,6 @@ public sealed record ChannelIndexEntry(
     int? TvgChno,
     string ProviderChannelId,
     string StreamUrl,
-    string? ProviderId = null);
+    string? ProviderId = null,
+    string? ChannelId = null,
+    string? PlacementKey = null);
