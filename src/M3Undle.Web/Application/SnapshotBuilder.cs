@@ -109,7 +109,8 @@ public sealed class SnapshotBuilder(
         string? EventTitle = null,
         string? EventSport = null,
         string? EventLeague = null,
-        string? EventParticipantsJson = null);
+        string? EventParticipantsJson = null,
+        string? ProviderId = null);
     internal sealed record ChannelOverride(
         string State,
         string? DisplayNameOverride,
@@ -127,6 +128,18 @@ public sealed class SnapshotBuilder(
     private const string CustomGroupKeyPrefix = "\u0002cg\u001f";
 
     private sealed record LineupMetricDeltas(int Added, int Removed, int Renamed, int MappingChanges);
+
+    /// <summary>A provider's XMLTV sources and their parsed contents, ready to compile for any profile.</summary>
+    private sealed record EpgData(
+        IReadOnlyList<EpgSource> Sources,
+        IReadOnlyDictionary<string, EpgCatalogue> Catalogues,
+        bool? RecordRefreshMetrics);
+
+    /// <summary>What a successful refresh of one provider hands to the profile builds.</summary>
+    private sealed record ProviderSync(
+        IReadOnlyList<ParsedProviderChannel> Channels,
+        EpgData Epg,
+        IReadOnlyList<string> ProfileIds);
 
     private sealed record ProviderRefreshLink(
         string ProviderId,
@@ -151,23 +164,34 @@ public sealed class SnapshotBuilder(
         string? aggregateChangeClass = ChangeClasses.None;
         var fetchedProviderIds = new HashSet<string>();
         var aggregateProfileIds = new HashSet<string>();
+        var synced = new Dictionary<string, ProviderSync>(StringComparer.Ordinal);
 
         var scheduleSettings = await refreshScheduleService.GetActiveProfileSettingsAsync(cancellationToken);
         var defaultIntervalHours = scheduleSettings?.Settings.IntervalHours;
 
         foreach (var provider in providers)
         {
-            var (s, e, channels, cc, profileIds) = await RunForProviderAsync(provider, defaultIntervalHours, cancellationToken);
-            if (s)
-            {
-                anySucceeded = true;
-                await PublishProviderBackOnlineIfNeededAsync(provider, cancellationToken);
-            }
-            if (e is not null) lastErrorSummary = e;
-            if (channels.Count > 0) fetchedProviderIds.Add(provider.ProviderId);
-            aggregateChangeClass = SnapshotChangeClassifier.Aggregate(aggregateChangeClass, cc);
-            aggregateProfileIds.UnionWith(profileIds);
+            var (sync, error) = await SyncProviderAsync(provider, defaultIntervalHours, cancellationToken);
+            if (error is not null) lastErrorSummary = error;
+            if (sync is null) continue;
+
+            synced[provider.ProviderId] = sync;
+            if (sync.Channels.Count > 0) fetchedProviderIds.Add(provider.ProviderId);
+            aggregateProfileIds.UnionWith(sync.ProfileIds);
         }
+
+        // A profile is built once, after all of its providers have synced. A provider that failed
+        // contributes what it last synced.
+        foreach (var profileId in aggregateProfileIds)
+        {
+            var (s, e, cc) = await BuildProfileAsync(profileId, synced, cancellationToken);
+            if (s) anySucceeded = true;
+            if (e is not null) lastErrorSummary = e;
+            aggregateChangeClass = SnapshotChangeClassifier.Aggregate(aggregateChangeClass, cc);
+        }
+
+        foreach (var provider in providers.Where(x => synced.ContainsKey(x.ProviderId)))
+            await PublishProviderBackOnlineIfNeededAsync(provider, cancellationToken);
 
         return (anySucceeded, lastErrorSummary, fetchedProviderIds, aggregateChangeClass, aggregateProfileIds);
     }
@@ -194,18 +218,24 @@ public sealed class SnapshotBuilder(
         bool anySucceeded = false;
         string? lastErrorSummary = null;
         string? aggregateChangeClass = ChangeClasses.None;
-        var aggregateProfileIds = new HashSet<string>();
 
-        foreach (var provider in providers)
+        var profileIds = await db.ProfileProviders
+            .AsNoTracking()
+            .Where(x => x.Enabled && x.Provider.Enabled && x.Profile.Enabled)
+            .Select(x => x.ProfileId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        var nothingSynced = new Dictionary<string, ProviderSync>(StringComparer.Ordinal);
+
+        foreach (var profileId in profileIds)
         {
-            var (s, e, cc, profileIds) = await BuildOnlyForProviderAsync(provider, cancellationToken);
+            var (s, e, cc) = await BuildProfileAsync(profileId, nothingSynced, cancellationToken);
             if (s) anySucceeded = true;
             if (e is not null) lastErrorSummary = e;
             aggregateChangeClass = SnapshotChangeClassifier.Aggregate(aggregateChangeClass, cc);
-            aggregateProfileIds.UnionWith(profileIds);
         }
 
-        return (anySucceeded, lastErrorSummary, aggregateChangeClass, aggregateProfileIds);
+        return (anySucceeded, lastErrorSummary, aggregateChangeClass, profileIds.ToHashSet(StringComparer.Ordinal));
     }
 
     private async Task<List<Provider>> GetOrderedEnabledProvidersAsync(CancellationToken cancellationToken)
@@ -250,7 +280,7 @@ public sealed class SnapshotBuilder(
         return priorities.Any() ? priorities.Min() : int.MaxValue;
     }
 
-    private async Task<(bool Succeeded, string? ErrorSummary, IReadOnlyList<ParsedProviderChannel> Channels, string? ChangeClass, IReadOnlySet<string> AffectedProfileIds)> RunForProviderAsync(
+    private async Task<(ProviderSync? Sync, string? ErrorSummary)> SyncProviderAsync(
         Provider provider, int? globalIntervalHours, CancellationToken cancellationToken)
     {
         // 1. Find all enabled profiles linked to this provider, ordered by priority
@@ -263,7 +293,7 @@ public sealed class SnapshotBuilder(
         if (allProfileLinks.Count == 0)
         {
             logger.LogInformation("Snapshot refresh skipped — provider {ProviderId} is not linked to any enabled profile.", provider.ProviderId);
-            return (false, null, [], null, new HashSet<string>());
+            return (null, null);
         }
 
         var enabledProfileIds = await db.Profiles
@@ -276,7 +306,7 @@ public sealed class SnapshotBuilder(
         if (activeLinks.Count == 0)
         {
             logger.LogInformation("Snapshot refresh skipped — no enabled profiles linked to provider {ProviderId}.", provider.ProviderId);
-            return (false, null, [], null, new HashSet<string>());
+            return (null, null);
         }
 
         var initialProfileProviderSyncProfileIds = await GetInitialProfileProviderSyncProfileIdsAsync(
@@ -329,7 +359,7 @@ public sealed class SnapshotBuilder(
                 $"Provider '{provider.Name}' fetch failed",
                 ex.Message,
                 providerId: provider.ProviderId);
-            return (false, ex.Message, [], null, new HashSet<string>());
+            return (null, ex.Message);
         }
 
         logger.LogInformation("Playlist fetched in {Elapsed}ms — {ChannelCount} channels for provider {ProviderId}.",
@@ -341,7 +371,7 @@ public sealed class SnapshotBuilder(
         // have) is treated like a failed one: write nothing and keep the last known-good lineup.
         var heldSummary = await HoldSuspectFetchAsync(provider, profileId, fetchRun, playlistResult, cancellationToken);
         if (heldSummary is not null)
-            return (false, heldSummary, [], null, new HashSet<string>());
+            return (null, heldSummary);
 
         // 4. Probe Xtream API for capability/expiry (non-fatal, updates fields in place)
         if (provider.XtreamBaseUrl is null)
@@ -350,13 +380,11 @@ public sealed class SnapshotBuilder(
             await UpdateXtreamExpiryAsync(provider, playlistResult.AccountInfo, cancellationToken);
 
         // 5. EPG fetch + DB sync
-        string xmltvContent;
-        long xmltvBytes = 0;
+        EpgData epg;
         var stage = "xmltv";
         try
         {
-            xmltvContent = await FetchAndCompileEpgAsync(provider, profileId, sw, globalIntervalHours, cancellationToken);
-            xmltvBytes = Encoding.UTF8.GetByteCount(xmltvContent);
+            epg = await FetchEpgAsync(provider, sw, globalIntervalHours, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             sw.Restart();
 
@@ -412,7 +440,11 @@ public sealed class SnapshotBuilder(
         fetchRun.Status = "ok";
         fetchRun.ChannelCountSeen = playlistResult.Channels.Count;
         fetchRun.PlaylistBytes = (int)Math.Min(playlistResult.Bytes, int.MaxValue);
-        fetchRun.XmltvBytes = (int)Math.Min(xmltvBytes, int.MaxValue);
+        fetchRun.XmltvBytes = (int)Math.Min(
+            epg.Catalogues.Keys
+                .Select(id => new FileInfo(Path.Combine(runtimePaths.DataDirectory, "epg-cache", $"{id}.xml")))
+                .Sum(file => file.Exists ? file.Length : 0),
+            int.MaxValue);
 
         // Committed with the fetch run, so health evidence can never disagree with the recorded outcome.
         notificationWriter.StageObservation(
@@ -420,75 +452,57 @@ public sealed class SnapshotBuilder(
             NotificationObservationOutcomes.Ok, fetchRun.FinishedUtc.Value);
         await db.SaveChangesAsync(cancellationToken);
 
-        // 6. Build snapshot for each linked profile
-        bool anySucceeded = false;
-        string? lastErrorSummary = null;
-        string? aggregateChangeClass = ChangeClasses.None;
-        foreach (var link in activeLinks)
-        {
-            var (s, e, cc) = await BuildSnapshotFromDbAsync(provider, link.ProfileId, xmltvContent, playlistResult.Channels, cancellationToken);
-            if (s) anySucceeded = true;
-            if (e is not null) lastErrorSummary = e;
-            aggregateChangeClass = SnapshotChangeClassifier.Aggregate(aggregateChangeClass, cc);
-        }
-
-        var builtProfileIds = activeLinks.Select(l => l.ProfileId).ToHashSet();
-        return (anySucceeded, lastErrorSummary, playlistResult.Channels, aggregateChangeClass, builtProfileIds);
+        return (new ProviderSync(playlistResult.Channels, epg, activeLinks.Select(l => l.ProfileId).ToList()), null);
     }
 
-    private async Task<(bool Succeeded, string? ErrorSummary, string? ChangeClass, IReadOnlySet<string> AffectedProfileIds)> BuildOnlyForProviderAsync(
-        Provider provider, CancellationToken cancellationToken)
+    /// <summary>
+    /// Builds and publishes one lineup for a profile from every provider bound to it, in the order of
+    /// <see cref="ProfileProvider.Priority"/>.
+    /// </summary>
+    private async Task<(bool Succeeded, string? ErrorSummary, string? ChangeClass)> BuildProfileAsync(
+        string profileId,
+        IReadOnlyDictionary<string, ProviderSync> synced,
+        CancellationToken cancellationToken)
     {
-        // Build-only never fetches, so it has no fresh in-memory VOD/series list — rebuild one
-        // from persisted catalog data instead of relying on the caller's cache (see
-        // LoadCachedCatalogChannelsAsync for why that cache can't be trusted across a restart).
-        var providerChannels = await LoadCachedCatalogChannelsAsync(provider, cancellationToken);
-
-        var allProfileLinks = await db.ProfileProviders
+        var links = await db.ProfileProviders
             .AsNoTracking()
-            .Where(x => x.ProviderId == provider.ProviderId && x.Enabled)
-            .OrderBy(x => x.Priority)
+            .Include(x => x.Provider)
+            .Where(x => x.ProfileId == profileId && x.Enabled && x.Provider.Enabled && x.Profile.Enabled)
             .ToListAsync(cancellationToken);
 
-        if (allProfileLinks.Count == 0)
+        if (links.Count == 0)
+            return (false, null, null);
+
+        var inputs = new List<ProfileInput>();
+        foreach (var provider in links
+                     .OrderBy(x => x.Priority)
+                     .ThenBy(x => x.Provider.CreatedUtc)
+                     .ThenBy(x => x.ProviderId, StringComparer.Ordinal)
+                     .Select(x => x.Provider))
         {
-            logger.LogInformation("Snapshot build skipped — provider {ProviderId} has no enabled profile link.", provider.ProviderId);
-            return (false, null, null, new HashSet<string>());
+            if (synced.TryGetValue(provider.ProviderId, out var sync))
+            {
+                inputs.Add(new ProfileInput(provider, sync.Channels, sync.Epg, FromCache: false));
+            }
+            else
+            {
+                inputs.Add(new ProfileInput(
+                    provider,
+                    await LoadCachedCatalogChannelsAsync(provider, cancellationToken),
+                    await LoadCachedEpgAsync(provider, cancellationToken),
+                    FromCache: true));
+            }
         }
 
-        var enabledProfileIds = await db.Profiles
-            .AsNoTracking()
-            .Where(x => allProfileLinks.Select(l => l.ProfileId).Contains(x.ProfileId) && x.Enabled)
-            .Select(x => x.ProfileId)
-            .ToHashSetAsync(cancellationToken);
-
-        var activeLinks = allProfileLinks.Where(l => enabledProfileIds.Contains(l.ProfileId)).ToList();
-        if (activeLinks.Count == 0)
-        {
-            logger.LogInformation("Snapshot build skipped — no enabled profiles linked to provider {ProviderId}.", provider.ProviderId);
-            return (false, null, null, new HashSet<string>());
-        }
-
-        bool anySucceeded = false;
-        string? lastErrorSummary = null;
-        string? aggregateChangeClass = ChangeClasses.None;
-
-        foreach (var link in activeLinks)
-        {
-            logger.LogInformation("Recompiling EPG from cache for changed lineup for provider {ProviderId}, profile {ProfileId}.", provider.ProviderId, link.ProfileId);
-            var xmltvContent = await CompileEpgFromCacheAsync(provider, link.ProfileId, cancellationToken);
-
-            logger.LogInformation("Starting snapshot build-only for provider {ProviderId}, profile {ProfileId}.", provider.ProviderId, link.ProfileId);
-
-            var (s, e, cc) = await BuildSnapshotFromDbAsync(provider, link.ProfileId, xmltvContent, providerChannels, cancellationToken);
-            if (s) anySucceeded = true;
-            if (e is not null) lastErrorSummary = e;
-            aggregateChangeClass = SnapshotChangeClassifier.Aggregate(aggregateChangeClass, cc);
-        }
-
-        var builtProfileIds = activeLinks.Select(l => l.ProfileId).ToHashSet();
-        return (anySucceeded, lastErrorSummary, aggregateChangeClass, builtProfileIds);
+        logger.LogInformation("Building lineup for profile {ProfileId} from {ProviderCount} provider(s).", profileId, inputs.Count);
+        return await BuildSnapshotFromDbAsync(profileId, inputs, cancellationToken);
     }
+
+    private sealed record ProfileInput(
+        Provider Provider,
+        IReadOnlyList<ParsedProviderChannel> CatalogChannels,
+        EpgData Epg,
+        bool FromCache);
 
     /// <summary>
     /// Rebuilds VOD/series channels for build-only from persisted catalog data rather than an
@@ -699,10 +713,8 @@ public sealed class SnapshotBuilder(
     }
 
     private async Task<(bool Succeeded, string? ErrorSummary, string? ChangeClass)> BuildSnapshotFromDbAsync(
-        Provider provider,
         string profileId,
-        string xmltvContent,
-        IReadOnlyList<ParsedProviderChannel> providerChannels,
+        IReadOnlyList<ProfileInput> inputs,
         CancellationToken cancellationToken)
     {
         // Load the current active snapshot for this profile so we can classify the change
@@ -712,53 +724,6 @@ public sealed class SnapshotBuilder(
             .OrderByDescending(s => s.CreatedUtc)
             .FirstOrDefaultAsync(cancellationToken);
 
-        // Load live channels from DB (VOD/series are not persisted — sourced from in-memory providerChannels)
-        var dbChannels = await db.ProviderChannels
-            .AsNoTracking()
-            .Where(x => x.ProviderId == provider.ProviderId && x.Active && x.ContentType == "live")
-            .ToListAsync(cancellationToken);
-
-        var channels = dbChannels.Select(ch => new ChannelBuildData(
-            ch.ProviderChannelId,
-            ch.ProviderChannelKey,
-            ch.DisplayName,
-            ch.StreamUrl,
-            ch.ContentType,
-            ch.GroupTitle,
-            ch.TvgId,
-            ch.TvgName,
-            ch.LogoUrl,
-            ch.IsEvent,
-            ch.IsPlaceholder,
-            ch.EventContentKey,
-            ch.EventTitle,
-            ch.EventSport,
-            ch.EventLeague,
-            ch.EventParticipantsJson)).ToList();
-
-        // Append VOD/series from in-memory provider channels (not persisted to DB)
-        if (provider.IncludeVod || provider.IncludeSeries)
-        {
-            foreach (var ch in providerChannels)
-            {
-                if (string.IsNullOrWhiteSpace(ch.StreamUrl)) continue;
-                var contentType = LiveClassifier.ClassifyContent(ch.StreamUrl);
-                if (contentType == "vod" && provider.IncludeVod)
-                    channels.Add(new ChannelBuildData(string.Empty, ch.ProviderChannelKey, ch.DisplayName, ch.StreamUrl, "vod", ch.GroupTitle, ch.TvgId, ch.TvgName, ch.LogoUrl));
-                else if (contentType == "series" && provider.IncludeSeries)
-                    channels.Add(new ChannelBuildData(string.Empty, ch.ProviderChannelKey, ch.DisplayName, ch.StreamUrl, "series", ch.GroupTitle, ch.TvgId, ch.TvgName, ch.LogoUrl));
-            }
-        }
-
-        // Load group filter config for this profile/provider
-        var groupFilters = await db.ProfileGroupFilters
-            .AsNoTracking()
-            .Include(x => x.ProviderGroup)
-            .Where(x => x.ProfileId == profileId
-                        && x.ProviderGroup.ProviderId == provider.ProviderId
-                        && (x.ProviderGroup.ContentType == "live" || x.ProviderGroup.ContentType == "mixed"))
-            .ToListAsync(cancellationToken);
-
         // Load structured event interest rules for this profile (profile-wide + group-scoped)
         var allInterestRules = await db.ProfileEventInterestRules
             .AsNoTracking()
@@ -766,148 +731,157 @@ public sealed class SnapshotBuilder(
             .OrderBy(r => r.Priority)
             .ToListAsync(cancellationToken);
 
-        // Keyed by raw name, which is only unique because group filters exist for live groups
-        // alone — a name may now also exist as separate VOD/series rows. If catalog filtering
-        // is ever added to this same table, this key must become (raw name, content type) or
-        // it will throw on duplicates.
-        var includedGroups = groupFilters
-            .Where(f => LineupReviewSemantics.IsGroupIncluded(f.Decision))
-            .ToDictionary(
-            f => f.ProviderGroup.RawName,
-            f =>
-            {
-                // Include profile-wide rules + rules scoped to this specific group
-                var groupRules = allInterestRules
-                    .Where(r => r.ProviderGroupId is null || r.ProviderGroupId == f.ProviderGroupId)
-                    .Select(r => new InterestRuleConfig(r.MatchType, r.MatchValue, r.Action))
-                    .ToList();
-
-                return new GroupFilterConfig(
-                    f.ProfileGroupFilterId,
-                    f.OutputName ?? f.ProviderGroup.RawName,
-                    f.AutoNumStart,
-                    f.AutoNumEnd,
-                    f.SortOverride,
-                    LineupReviewSemantics.NormalizeGroupMode(f.ChannelMode),
-                    LineupReviewSemantics.NormalizeTrackingPolicy(f.TrackingPolicy),
-                    f.TrackingKeywords,
-                    groupRules);
-            },
-            StringComparer.Ordinal);
-
-        // Load per-channel overrides/state for all included filters.
-        var includedFilterIds = includedGroups.Values
-            .Select(g => g.ProfileGroupFilterId)
-            .ToList();
-
-        Dictionary<string, Dictionary<string, ChannelOverride>> channelOverridesByFilterId = [];
-        if (includedFilterIds.Count > 0)
-        {
-            var selections = await db.ProfileGroupChannelFilters
-                .AsNoTracking()
-                .Include(x => x.ProviderChannel)
-                .Where(x => includedFilterIds.Contains(x.ProfileGroupFilterId))
-                .ToListAsync(cancellationToken);
-
-            channelOverridesByFilterId = selections
-                .GroupBy(x => x.ProfileGroupFilterId)
-                .ToDictionary(
-                    g => g.Key,
-                    g => g
-                        .Where(x => !string.IsNullOrWhiteSpace(x.ProviderChannel.StreamUrl))
-                        .GroupBy(x => x.ProviderChannel.StreamUrl, StringComparer.Ordinal)
-                        .ToDictionary(
-                            sg => sg.Key!,
-                            sg => sg.Select(x => new ChannelOverride(
-                                LineupReviewSemantics.NormalizeChannelState(x.State),
-                                x.DisplayNameOverride,
-                                x.OutputGroupName,
-                                x.ChannelNumber,
-                                x.TvgIdOverride)).First(),
-                            StringComparer.Ordinal));
-        }
-
-        // Load included custom groups for this profile and append their channels
         var customGroups = await db.ProfileCustomGroups
             .AsNoTracking()
             .Include(x => x.Channels).ThenInclude(c => c.ProviderChannel)
             .Where(x => x.ProfileId == profileId
                         && x.Decision == LineupReviewSemantics.GroupDecisionInclude)
             .ToListAsync(cancellationToken);
+        var contributing = inputs.Select(x => x.Provider.ProviderId).ToHashSet(StringComparer.Ordinal);
 
-        var customGroupOverrides = new Dictionary<string, Dictionary<string, ChannelOverride>>(StringComparer.Ordinal);
+        var selections = new List<ProviderSelection>(inputs.Count);
+        var liveChannelIds = new HashSet<string>(StringComparer.Ordinal);
+        var anythingIncluded = false;
 
-        foreach (var cg in customGroups)
+        foreach (var input in inputs)
         {
-            var cgKey = CustomGroupKeyPrefix + cg.CustomGroupId;
-            var mode = LineupReviewSemantics.NormalizeGroupMode(cg.ChannelMode);
-            var policy = LineupReviewSemantics.NormalizeTrackingPolicy(cg.TrackingPolicy);
+            var provider = input.Provider;
 
-            if (!includedGroups.ContainsKey(cgKey))
+            // Load live channels from DB (VOD/series are not persisted — sourced from the catalog)
+            var dbChannels = await db.ProviderChannels
+                .AsNoTracking()
+                .Where(x => x.ProviderId == provider.ProviderId && x.Active && x.ContentType == "live")
+                .ToListAsync(cancellationToken);
+            liveChannelIds.UnionWith(dbChannels.Select(x => x.ProviderChannelId));
+
+            var channels = dbChannels.Select(ch => ToBuildData(ch, ch.GroupTitle)).ToList();
+
+            if (provider.IncludeVod || provider.IncludeSeries)
             {
-                includedGroups[cgKey] = new GroupFilterConfig(
-                    cg.CustomGroupId,
-                    cg.Name,
-                    cg.AutoNumStart,
-                    cg.AutoNumEnd,
-                    cg.SortOverride,
-                    mode,
-                    policy,
-                    cg.TrackingKeywords);
-            }
-
-            var overrideMap = new Dictionary<string, ChannelOverride>(StringComparer.Ordinal);
-            foreach (var row in cg.Channels)
-            {
-                var ch = row.ProviderChannel;
-                if (string.IsNullOrWhiteSpace(ch.StreamUrl))
-                    continue;
-                overrideMap[ch.StreamUrl] = new ChannelOverride(
-                    LineupReviewSemantics.NormalizeChannelState(row.State),
-                    row.DisplayNameOverride,
-                    null,
-                    row.ChannelNumber,
-                    row.TvgIdOverride);
-
-                // Inject the provider channel as a build-data entry keyed under the custom group name
-                if (!channels.Any(c => c.ProviderChannelId == ch.ProviderChannelId && c.GroupTitle == cgKey))
+                foreach (var ch in input.CatalogChannels)
                 {
-                    channels.Add(new ChannelBuildData(
-                        ch.ProviderChannelId,
-                        ch.ProviderChannelKey,
-                        ch.DisplayName,
-                        ch.StreamUrl,
-                        ch.ContentType,
-                        cgKey,
-                        ch.TvgId,
-                        ch.TvgName,
-                        ch.LogoUrl,
-                        ch.IsEvent,
-                        ch.IsPlaceholder,
-                        ch.EventContentKey,
-                        ch.EventTitle,
-                        ch.EventSport,
-                        ch.EventLeague,
-                        ch.EventParticipantsJson));
+                    if (string.IsNullOrWhiteSpace(ch.StreamUrl)) continue;
+                    var contentType = LiveClassifier.ClassifyContent(ch.StreamUrl);
+                    if ((contentType == "vod" && provider.IncludeVod) || (contentType == "series" && provider.IncludeSeries))
+                        channels.Add(new ChannelBuildData(string.Empty, ch.ProviderChannelKey, ch.DisplayName, ch.StreamUrl, contentType, ch.GroupTitle, ch.TvgId, ch.TvgName, ch.LogoUrl));
                 }
             }
-            customGroupOverrides[cg.CustomGroupId] = overrideMap;
+
+            var groupFilters = await db.ProfileGroupFilters
+                .AsNoTracking()
+                .Include(x => x.ProviderGroup)
+                .Where(x => x.ProfileId == profileId
+                            && x.ProviderGroup.ProviderId == provider.ProviderId
+                            && (x.ProviderGroup.ContentType == "live" || x.ProviderGroup.ContentType == "mixed"))
+                .ToListAsync(cancellationToken);
+
+            // Keyed by raw name, which is only unique because group filters exist for live groups
+            // alone — a name may now also exist as separate VOD/series rows. If catalog filtering
+            // is ever added to this same table, this key must become (raw name, content type) or
+            // it will throw on duplicates.
+            var includedGroups = groupFilters
+                .Where(f => LineupReviewSemantics.IsGroupIncluded(f.Decision))
+                .ToDictionary(
+                f => f.ProviderGroup.RawName,
+                f =>
+                {
+                    // Include profile-wide rules + rules scoped to this specific group
+                    var groupRules = allInterestRules
+                        .Where(r => r.ProviderGroupId is null || r.ProviderGroupId == f.ProviderGroupId)
+                        .Select(r => new InterestRuleConfig(r.MatchType, r.MatchValue, r.Action))
+                        .ToList();
+
+                    return new GroupFilterConfig(
+                        f.ProfileGroupFilterId,
+                        f.OutputName ?? f.ProviderGroup.RawName,
+                        f.AutoNumStart,
+                        f.AutoNumEnd,
+                        f.SortOverride,
+                        LineupReviewSemantics.NormalizeGroupMode(f.ChannelMode),
+                        LineupReviewSemantics.NormalizeTrackingPolicy(f.TrackingPolicy),
+                        f.TrackingKeywords,
+                        groupRules);
+                },
+                StringComparer.Ordinal);
+
+            // Load per-channel overrides/state for all included filters.
+            var includedFilterIds = includedGroups.Values
+                .Select(g => g.ProfileGroupFilterId)
+                .ToList();
+
+            Dictionary<string, Dictionary<string, ChannelOverride>> channelOverridesByFilterId = [];
+            if (includedFilterIds.Count > 0)
+            {
+                var channelFilters = await db.ProfileGroupChannelFilters
+                    .AsNoTracking()
+                    .Include(x => x.ProviderChannel)
+                    .Where(x => includedFilterIds.Contains(x.ProfileGroupFilterId))
+                    .ToListAsync(cancellationToken);
+
+                channelOverridesByFilterId = channelFilters
+                    .GroupBy(x => x.ProfileGroupFilterId)
+                    .ToDictionary(
+                        g => g.Key,
+                        g => g
+                            .Where(x => !string.IsNullOrWhiteSpace(x.ProviderChannel.StreamUrl))
+                            .GroupBy(x => x.ProviderChannel.StreamUrl, StringComparer.Ordinal)
+                            .ToDictionary(
+                                sg => sg.Key!,
+                                sg => sg.Select(x => new ChannelOverride(
+                                    LineupReviewSemantics.NormalizeChannelState(x.State),
+                                    x.DisplayNameOverride,
+                                    x.OutputGroupName,
+                                    x.ChannelNumber,
+                                    x.TvgIdOverride)).First(),
+                                StringComparer.Ordinal));
+            }
+
+            // Custom groups are numbered with the first provider, whichever provider a member is from.
+            if (selections.Count == 0)
+                AddCustomGroups(customGroups, contributing, channels, includedGroups, channelOverridesByFilterId);
+
+            anythingIncluded |= includedGroups.Count > 0 || provider.IncludeVod || provider.IncludeSeries;
+            selections.Add(new ProviderSelection(
+                provider.ProviderId,
+                includedGroups,
+                SelectChannels(channels, includedGroups, channelOverridesByFilterId, provider.IncludeVod, provider.IncludeSeries),
+                channels.Any(c => c.ContentType != "live" || (c.GroupTitle is not null && includedGroups.ContainsKey(c.GroupTitle)))));
         }
 
-        foreach (var (cgId, overrideMap) in customGroupOverrides)
-            channelOverridesByFilterId[cgId] = overrideMap;
+        var held = await LoadHeldChannelsAsync(profileId, contributing, liveChannelIds, cancellationToken);
 
-        var channelIndex = BuildChannelIndex(
-            channels,
-            profileId,
-            includedGroups,
-            channelOverridesByFilterId,
-            provider.IncludeVod,
-            provider.IncludeSeries,
-            provider.ProviderId);
+        // Every pinned number is reserved first, then providers are numbered one at a time, so the
+        // first provider's numbers are the ones it would get on its own.
+        var numbering = new NumberingState(selections
+            .SelectMany(x => x.Pending)
+            .Select(x => x.ExplicitNumber)
+            .Concat(held.Select(x => x.TvgChno))
+            .OfType<int>());
+
+        var channelIndex = GroupTogether(selections
+            .SelectMany(x => NumberChannels(x.Pending, x.IncludedGroups, profileId, x.ProviderId, numbering))
+            .Concat(held));
+
+        // An empty lineup is published only when it is empty because nothing is included.
+        if (channelIndex.Count == 0 && anythingIncluded && prevSnapshot is { ChannelCountPublished: > 0 }
+            && !selections.Any(x => x.HasCandidates))
+        {
+            const string summary = "The lineup would have been empty, so the last published lineup was kept.";
+            logger.LogWarning("Profile {ProfileId}: {Summary}", profileId, summary);
+            await PublishSystemEventBestEffortAsync(
+                SystemEventSeverity.Warning,
+                SystemEventTypes.LineupEmptyHeld,
+                "An empty lineup was not published",
+                "No provider had any channels for the groups this profile includes. The last published lineup is still being served.");
+            return (false, summary, ChangeClasses.None);
+        }
 
         await PublishedChannelIdentity.ApplyAsync(
-            db, profileId, channelIndex, prevSnapshot?.ChannelIndexPath, DateTime.UtcNow, cancellationToken);
+            db, profileId, channelIndex, prevSnapshot?.ChannelIndexPath, inputs.Any(x => x.FromCache), DateTime.UtcNow, cancellationToken);
+        await XtreamIdReservations.UpdateAsync(
+            db, profileId, channelIndex, prevSnapshot?.ChannelIndexPath, cancellationToken);
+
+        var xmltvContent = await CompileProfileGuideAsync(profileId, inputs, held, cancellationToken);
 
         // Write snapshot files
         var snapshotId = Guid.NewGuid().ToString();
@@ -1013,6 +987,167 @@ public sealed class SnapshotBuilder(
         return (true, null, changeClass);
     }
 
+    private sealed record ProviderSelection(
+        string ProviderId,
+        IReadOnlyDictionary<string, GroupFilterConfig> IncludedGroups,
+        List<PendingChannel> Pending,
+        bool HasCandidates);
+
+    private static ChannelBuildData ToBuildData(ProviderChannel ch, string? groupTitle) => new(
+        ch.ProviderChannelId,
+        ch.ProviderChannelKey,
+        ch.DisplayName,
+        ch.StreamUrl,
+        ch.ContentType,
+        groupTitle,
+        ch.TvgId,
+        ch.TvgName,
+        ch.LogoUrl,
+        ch.IsEvent,
+        ch.IsPlaceholder,
+        ch.EventContentKey,
+        ch.EventTitle,
+        ch.EventSport,
+        ch.EventLeague,
+        ch.EventParticipantsJson,
+        ch.ProviderId);
+
+    private static void AddCustomGroups(
+        IReadOnlyList<ProfileCustomGroup> customGroups,
+        IReadOnlySet<string> contributing,
+        List<ChannelBuildData> channels,
+        Dictionary<string, GroupFilterConfig> includedGroups,
+        Dictionary<string, Dictionary<string, ChannelOverride>> channelOverridesByFilterId)
+    {
+        foreach (var cg in customGroups)
+        {
+            var cgKey = CustomGroupKeyPrefix + cg.CustomGroupId;
+            includedGroups[cgKey] = new GroupFilterConfig(
+                cg.CustomGroupId,
+                cg.Name,
+                cg.AutoNumStart,
+                cg.AutoNumEnd,
+                cg.SortOverride,
+                LineupReviewSemantics.NormalizeGroupMode(cg.ChannelMode),
+                LineupReviewSemantics.NormalizeTrackingPolicy(cg.TrackingPolicy),
+                cg.TrackingKeywords);
+
+            var overrideMap = new Dictionary<string, ChannelOverride>(StringComparer.Ordinal);
+            var added = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in cg.Channels)
+            {
+                var ch = row.ProviderChannel;
+                if (string.IsNullOrWhiteSpace(ch.StreamUrl) || !contributing.Contains(ch.ProviderId))
+                    continue;
+
+                overrideMap[ch.StreamUrl] = new ChannelOverride(
+                    LineupReviewSemantics.NormalizeChannelState(row.State),
+                    row.DisplayNameOverride,
+                    null,
+                    row.ChannelNumber,
+                    row.TvgIdOverride);
+
+                // Inject the provider channel as a build-data entry keyed under the custom group name
+                if (added.Add(ch.ProviderChannelId))
+                    channels.Add(ToBuildData(ch, cgKey));
+            }
+
+            channelOverridesByFilterId[cg.CustomGroupId] = overrideMap;
+        }
+    }
+
+    // Providers that use the same output group name share that group. A lineup from one provider is
+    // already contiguous, so its order is unchanged.
+    private static List<ChannelIndexEntry> GroupTogether(IEnumerable<ChannelIndexEntry> entries) =>
+        entries.GroupBy(x => x.GroupTitle, StringComparer.Ordinal).SelectMany(x => x).ToList();
+
+    /// <summary>
+    /// Published channels whose own provider channel is not in this build (provider disabled, unbound
+    /// or deleted) but which have a source that is. They keep the name, number, group and guide ID they
+    /// were last published with.
+    /// </summary>
+    private async Task<List<ChannelIndexEntry>> LoadHeldChannelsAsync(
+        string profileId,
+        IReadOnlySet<string> contributing,
+        IReadOnlySet<string> liveChannelIds,
+        CancellationToken cancellationToken)
+    {
+        var rows = await db.CanonicalChannels
+            .AsNoTracking()
+            .Include(x => x.StreamKeys)
+            .Include(x => x.ChannelSources).ThenInclude(x => x.ProviderChannel)
+            .Where(x => x.ProfileId == profileId && x.Enabled && x.OriginProviderChannelId != null && x.ChannelSources.Any())
+            .ToListAsync(cancellationToken);
+
+        // A group this profile excluded stays excluded, backup or not.
+        var originIds = rows.Select(x => x.OriginProviderChannelId!).ToList();
+        var excludedOrigins = (await db.ProviderChannels
+            .AsNoTracking()
+            .Where(x => originIds.Contains(x.ProviderChannelId)
+                        && db.ProfileGroupFilters.Any(f => f.ProfileId == profileId
+                                                           && f.ProviderGroupId == x.ProviderGroupId
+                                                           && f.Decision == "exclude"))
+            .Select(x => x.ProviderChannelId)
+            .ToListAsync(cancellationToken)).ToHashSet(StringComparer.Ordinal);
+
+        var held = new List<ChannelIndexEntry>();
+        foreach (var row in rows.OrderBy(x => x.ChannelNumber ?? int.MaxValue).ThenBy(x => x.DisplayName, StringComparer.Ordinal))
+        {
+            if (liveChannelIds.Contains(row.OriginProviderChannelId!)
+                || (row.PlacementKey == PublishedChannelIdentity.LineupPlacement && excludedOrigins.Contains(row.OriginProviderChannelId!))
+                || row.StreamKeys.FirstOrDefault() is not { } key)
+                continue;
+
+            var source = row.ChannelSources
+                .Where(x => x.Enabled && x.ProviderChannel.Active && contributing.Contains(x.ProviderId))
+                .OrderBy(x => x.Priority)
+                .FirstOrDefault();
+            if (source is null)
+                continue;
+
+            held.Add(new ChannelIndexEntry(
+                StreamKey: key.Value,
+                DisplayName: row.DisplayName,
+                TvgId: row.TvgId,
+                TvgName: row.DisplayName,
+                LogoUrl: row.LogoUrl,
+                GroupTitle: row.GroupName,
+                TvgChno: row.ChannelNumber,
+                ProviderChannelId: row.OriginProviderChannelId!,
+                StreamUrl: source.ProviderChannel.StreamUrl,
+                ProviderId: source.ProviderId,
+                ChannelId: row.ChannelId,
+                PlacementKey: row.PlacementKey));
+        }
+
+        return held;
+    }
+
+    private async Task<string> CompileProfileGuideAsync(
+        string profileId,
+        IReadOnlyList<ProfileInput> inputs,
+        IReadOnlyList<ChannelIndexEntry> held,
+        CancellationToken cancellationToken)
+    {
+        var guides = new List<string>();
+        foreach (var input in inputs)
+        {
+            guides.Add(await CompileEpgAsync(
+                input.Provider, profileId, input.Epg, keepOnlyOwnChannels: inputs.Count > 1, Stopwatch.StartNew(), cancellationToken));
+        }
+
+        // A held channel's own guide sources may be gone, so keep what was last published for it.
+        var heldIds = held.Select(x => x.TvgId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        if (heldIds.Count > 0
+            && await GetPreviousActiveXmltvPathAsync(profileId, cancellationToken) is { } previous
+            && File.Exists(previous))
+        {
+            guides.Add(XmltvMerger.Filter(await File.ReadAllTextAsync(previous, cancellationToken), heldIds));
+        }
+
+        return guides.Count == 1 ? guides[0] : XmltvMerger.Merge(guides);
+    }
+
     internal const int OverflowRangeStart = 9000;
 
     private static readonly Regex SeriesNameRegex =
@@ -1033,11 +1168,44 @@ public sealed class SnapshotBuilder(
         bool includeSeries,
         string? providerId = null)
     {
+        var pending = SelectChannels(channels, includedGroups, channelOverridesByFilterId, includeVod, includeSeries);
+        var numbering = new NumberingState(pending.Select(x => x.ExplicitNumber).OfType<int>());
+        return NumberChannels(pending, includedGroups, profileId, providerId, numbering);
+    }
+
+    internal sealed record PendingChannel(
+        string OutputGroup,
+        ChannelBuildData Channel,
+        int? ExplicitNumber,
+        string? TvgIdOverride,
+        string? DisplayNameOverride);
+
+    /// <summary>Numbers already taken, shared by every provider in one lineup.</summary>
+    private sealed class NumberingState(IEnumerable<int> pinnedNumbers)
+    {
+        // Seeded with every pinned number so auto-assignment skips them regardless of which group
+        // they belong to.
+        public HashSet<int> Assigned { get; } = [.. pinnedNumbers];
+
+        // Pinned numbers as they're actually placed into the result, so a second channel pinned to
+        // a number that's already been placed gets caught even though both numbers were in the seed.
+        public HashSet<int> PlacedPinned { get; } = [];
+
+        public int NextOverflow { get; set; } = OverflowRangeStart;
+    }
+
+    private static List<PendingChannel> SelectChannels(
+        IReadOnlyList<ChannelBuildData> channels,
+        IReadOnlyDictionary<string, GroupFilterConfig> includedGroups,
+        IReadOnlyDictionary<string, Dictionary<string, ChannelOverride>> channelOverridesByFilterId,
+        bool includeVod,
+        bool includeSeries)
+    {
         // No included live groups and no VOD/series passthrough enabled.
         if (includedGroups.Count == 0 && !includeVod && !includeSeries)
             return [];
 
-        var pending = new List<(string OutputGroup, ChannelBuildData Channel, int? ExplicitNumber, string? TvgIdOverride, string? DisplayNameOverride)>();
+        var pending = new List<PendingChannel>();
 
         foreach (var channel in channels.Where(x => !string.IsNullOrWhiteSpace(x.StreamUrl)))
         {
@@ -1063,7 +1231,7 @@ public sealed class SnapshotBuilder(
                     : contentType == "vod" ? "Movies"
                     : "Live";
 
-                pending.Add((fallbackGroup, channel, null, null, null));
+                pending.Add(new PendingChannel(fallbackGroup, channel, null, null, null));
                 continue;
             }
 
@@ -1085,25 +1253,23 @@ public sealed class SnapshotBuilder(
             var effectiveTvgId = hasOverride && ov is not null ? ov.TvgIdOverride : null;
             var effectiveDisplayName = hasOverride && ov is not null ? ov.DisplayNameOverride : null;
 
-            pending.Add((effectiveGroup, channel, effectiveNumber, effectiveTvgId, effectiveDisplayName));
+            pending.Add(new PendingChannel(effectiveGroup, channel, effectiveNumber, effectiveTvgId, effectiveDisplayName));
         }
 
+        return pending;
+    }
+
+    private static List<ChannelIndexEntry> NumberChannels(
+        IReadOnlyList<PendingChannel> pending,
+        IReadOnlyDictionary<string, GroupFilterConfig> includedGroups,
+        string profileId,
+        string? providerId,
+        NumberingState numbering)
+    {
         var result = new List<ChannelIndexEntry>();
-
-        // Seed the globally-used set with every pinned number so auto-assignment
-        // skips them regardless of which group they belong to.
-        var assignedNumbers = new HashSet<int>(
-            pending
-                .Where(x => x.ExplicitNumber.HasValue)
-                .Select(x => x.ExplicitNumber!.Value));
-
-        int nextOverflow = OverflowRangeStart;
-
-        // Tracks pinned numbers as they're actually placed into the result, so a second
-        // channel pinned to a number that's already been placed gets caught even though
-        // both numbers were present in the upfront `assignedNumbers` seed above (a HashSet
-        // silently collapses duplicate seed values, so that seed alone can't detect this).
-        var placedPinnedNumbers = new HashSet<int>();
+        var assignedNumbers = numbering.Assigned;
+        var placedPinnedNumbers = numbering.PlacedPinned;
+        var nextOverflow = numbering.NextOverflow;
 
         // Evaluate output groups in SortOverride order (nulls last), then alphabetical.
         // This determines which group "wins" early numbers when ranges overlap.
@@ -1210,6 +1376,7 @@ public sealed class SnapshotBuilder(
             }
         }
 
+        numbering.NextOverflow = nextOverflow;
         return result;
     }
 
@@ -1302,7 +1469,7 @@ public sealed class SnapshotBuilder(
             TvgChno: tvgChno,
             ProviderChannelId: channel.ProviderChannelId,
             StreamUrl: channel.StreamUrl!,
-            ProviderId: providerId,
+            ProviderId: channel.ProviderId ?? providerId,
             PlacementKey: PlacementKeyFor(channel));
     }
 
@@ -1335,9 +1502,8 @@ public sealed class SnapshotBuilder(
     private static readonly string EmptyXmltvDocument =
         "<?xml version=\"1.0\" encoding=\"utf-8\"?><tv generator-info-name=\"M3Undle\"></tv>";
 
-    private async Task<string> FetchAndCompileEpgAsync(
+    private async Task<EpgData> FetchEpgAsync(
         Provider provider,
-        string profileId,
         Stopwatch sw,
         int? globalIntervalHours,
         CancellationToken cancellationToken)
@@ -1347,7 +1513,7 @@ public sealed class SnapshotBuilder(
         if (sources.Count == 0)
         {
             logger.LogDebug("No EPG sources configured for provider {ProviderId} — using empty guide.", provider.ProviderId);
-            return EmptyXmltvDocument;
+            return new EpgData(sources, new Dictionary<string, EpgCatalogue>(), null);
         }
 
         sw.Restart();
@@ -1400,31 +1566,23 @@ public sealed class SnapshotBuilder(
 
         await db.SaveChangesAsync(cancellationToken);
 
-        return await CompileEpgAsync(
-            provider,
-            profileId,
-            sources,
-            catalogues,
-            recordRefreshMetrics: fetchResults.Any(x => x.Result.Status is "ok" or "not_modified" or "cache_reused"),
-            sw,
-            cancellationToken);
+        return new EpgData(sources, catalogues, fetchResults.Any(x => x.Result.Status is "ok" or "not_modified" or "cache_reused"));
     }
 
     /// <summary>
-    /// Recompiles a profile's published guide from cached XMLTV data. Cached sources remain
+    /// Loads a provider's guide data for a build that did not refresh it. Cached sources remain
     /// cache-only, but a source without a cache file is fetched once so a newly added source can
     /// contribute to a build-only publish. This does not refresh the provider playlist.
     /// </summary>
-    private async Task<string> CompileEpgFromCacheAsync(
+    private async Task<EpgData> LoadCachedEpgAsync(
         Provider provider,
-        string profileId,
         CancellationToken cancellationToken)
     {
         var sources = await GetEnabledEpgSourcesAsync(provider, cancellationToken);
         if (sources.Count == 0)
         {
             logger.LogDebug("No EPG sources configured for provider {ProviderId} — using empty guide.", provider.ProviderId);
-            return EmptyXmltvDocument;
+            return new EpgData(sources, new Dictionary<string, EpgCatalogue>(), null);
         }
 
         var epgCacheDir = Path.Combine(runtimePaths.DataDirectory, "epg-cache");
@@ -1460,14 +1618,7 @@ public sealed class SnapshotBuilder(
         if (fetchedMissingCache)
             await db.SaveChangesAsync(cancellationToken);
 
-        return await CompileEpgAsync(
-            provider,
-            profileId,
-            sources,
-            catalogues,
-            recordRefreshMetrics: null,
-            Stopwatch.StartNew(),
-            cancellationToken);
+        return new EpgData(sources, catalogues, null);
     }
 
     private async Task<List<EpgSource>> GetEnabledEpgSourcesAsync(
@@ -1488,12 +1639,15 @@ public sealed class SnapshotBuilder(
     private async Task<string> CompileEpgAsync(
         Provider provider,
         string profileId,
-        IReadOnlyList<EpgSource> sources,
-        IReadOnlyDictionary<string, EpgCatalogue> catalogues,
-        bool? recordRefreshMetrics,
+        EpgData data,
+        bool keepOnlyOwnChannels,
         Stopwatch sw,
         CancellationToken cancellationToken)
     {
+        var (sources, catalogues, recordRefreshMetrics) = data;
+        if (sources.Count == 0)
+            return EmptyXmltvDocument;
+
         // Run auto-mapping (non-blocking on failure). This also maps channels selected after
         // the last fetch so a build-only publish can include their cached guide data.
         try
@@ -1644,7 +1798,10 @@ public sealed class SnapshotBuilder(
                 if (!string.IsNullOrWhiteSpace(prevXml) && prevXml.Contains("<programme"))
                 {
                     logger.LogWarning("Carrying forward previous snapshot guide to avoid EPG regression.");
-                    return prevXml;
+                    // The previous guide may hold other providers' channels too.
+                    return keepOnlyOwnChannels
+                        ? XmltvMerger.Filter(prevXml, outputChannels.Select(x => x.TvgId!).ToHashSet(StringComparer.Ordinal))
+                        : prevXml;
                 }
             }
         }
@@ -2299,13 +2456,11 @@ public sealed class SnapshotBuilder(
         var options = snapshotOptions.Value;
 
         // Channels in groups the user excluded are never synced, so they count on neither side.
-        var excludedGroups = (await db.ProfileGroupFilters
+        var unsyncedGroupIds = await GetUnsyncedGroupIdsAsync(provider.ProviderId, cancellationToken);
+        var excludedGroups = (await db.ProviderGroups
             .AsNoTracking()
-            .Where(x => x.ProfileId == profileId
-                     && x.Decision == "exclude"
-                     && x.ProviderGroup.ProviderId == provider.ProviderId
-                     && x.ProviderGroup.ContentType == "live")
-            .Select(x => x.ProviderGroup.RawName)
+            .Where(x => unsyncedGroupIds.Contains(x.ProviderGroupId))
+            .Select(x => x.RawName)
             .ToListAsync(cancellationToken)).ToHashSet(StringComparer.Ordinal);
 
         var activeByGroup = await db.ProviderChannels
@@ -2426,6 +2581,43 @@ public sealed class SnapshotBuilder(
 
     private const int MassChangeMinChannels = 50;
 
+    /// <summary>
+    /// Live groups whose channels are not synced: excluded by every profile using the provider, and
+    /// holding no channel that is assigned as a source.
+    /// </summary>
+    private async Task<HashSet<string>> GetUnsyncedGroupIdsAsync(string providerId, CancellationToken cancellationToken)
+    {
+        var profileIds = await db.ProfileProviders
+            .Where(x => x.ProviderId == providerId && x.Enabled && x.Profile.Enabled)
+            .Select(x => x.ProfileId)
+            .ToListAsync(cancellationToken);
+
+        var excluded = (await db.ProfileGroupFilters
+            .AsNoTracking()
+            .Where(x => profileIds.Contains(x.ProfileId)
+                        && x.Decision == "exclude"
+                        && x.ProviderGroup.ProviderId == providerId
+                        && x.ProviderGroup.ContentType == "live")
+            .Select(x => new { x.ProviderGroupId, x.ProfileId })
+            .ToListAsync(cancellationToken))
+            .GroupBy(x => x.ProviderGroupId)
+            .Where(g => g.Select(x => x.ProfileId).Distinct().Count() == profileIds.Count)
+            .Select(g => g.Key)
+            .ToHashSet(StringComparer.Ordinal);
+
+        if (excluded.Count > 0)
+        {
+            var needed = await db.ChannelSources
+                .Where(x => x.ProviderId == providerId && x.ProviderChannel.ProviderGroupId != null)
+                .Select(x => x.ProviderChannel.ProviderGroupId!)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+            excluded.ExceptWith(needed);
+        }
+
+        return excluded;
+    }
+
     private async Task SyncProviderChannelsAsync(
         string profileId,
         string providerId,
@@ -2461,14 +2653,7 @@ public sealed class SnapshotBuilder(
         }
 
         // Skip syncing channels for excluded groups — they get deactivated below via unseen-key sweep.
-        var excludedGroupIds = await db.ProfileGroupFilters
-            .AsNoTracking()
-            .Include(x => x.ProviderGroup)
-            .Where(x => x.ProfileId == profileId
-                     && x.Decision == "exclude"
-                     && x.ProviderGroup.ContentType == "live")
-            .Select(x => x.ProviderGroupId)
-            .ToHashSetAsync(cancellationToken);
+        var excludedGroupIds = await GetUnsyncedGroupIdsAsync(providerId, cancellationToken);
 
         // Purge any VOD/series rows from previous runs — only live channels are persisted.
         await db.ProviderChannels

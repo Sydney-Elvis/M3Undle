@@ -8,6 +8,11 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 
 ### Changed
 
+- **A profile with more than one provider now shows all of their channels.** Until now only the last provider to publish was visible. After upgrading such a profile, automatic channel numbers may move once if the provider you were seeing is not first. Profiles with one provider are not affected
+- A group is only left unsynced when every profile using the provider excludes it
+- Xtream stream and series IDs that collide no longer move when the lineup changes
+- An unexpectedly empty lineup is no longer published; the last one stays and a system event is raised
+
 - A live channel's stream URL is now kept once published, so a provider changing its address, credentials or a channel name no longer changes the URL your clients use. Renaming an output group keeps it too. A provider renaming one of its own groups still creates new channels
 - A change to a published channel's name, logo, group, guide ID or provider address is now published even when no channel was added, removed or renumbered
 

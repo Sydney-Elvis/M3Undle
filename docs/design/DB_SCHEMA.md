@@ -438,7 +438,7 @@ Indexes:
 ---
 
 ### xtream_id_assignments
-Numeric Xtream IDs that must be kept because more than one item wants the same one. Schema only so far.
+Numeric Xtream IDs that are kept because more than one item wants the same one. The item published first keeps it.
 - profile_id (PK, FK profiles)
 - kind (PK) -- `stream` or `series`
 - numeric_id (PK)
@@ -693,8 +693,7 @@ Several schema fields and tables are present for forward-compatibility but are n
 - **Future:** Reserved for possible profile source strategies if user-facing behavior is added later.
 
 ### `profile_providers.priority`
-- **Current:** Order of the providers within a profile. A new binding goes last and editing a provider keeps its place. No UI exposes it yet.
-- **Future:** Order in which providers are combined into one lineup.
+- **Current:** Order of the providers within a profile. A new binding goes last and editing a provider keeps its place. The profile's one lineup is numbered one provider at a time in this order. No UI exposes it yet.
 
 ## Tables active in V1 (beyond the original design)
 

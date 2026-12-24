@@ -118,7 +118,10 @@ public static class XtreamEndpoints
         // Resolve the snapshot's bijective key→ID assignment once. The same assignment backs
         // path-auth streaming (ID→key), so every ID advertised here resolves back to its channel.
         var streamIdAssignment = streamIdCache.GetAssignment(
-            lineup.SnapshotId, lineup.Channels.Select(c => c.StreamKey));
+            lineup.SnapshotId, lineup.Channels.Select(c => c.StreamKey),
+            await XtreamIdReservations.LoadAsync(db, access.Binding.ActiveProfileId, XtreamIdReservations.StreamKind, cancellationToken));
+        var seriesReservations = await XtreamIdReservations.LoadAsync(
+            db, access.Binding.ActiveProfileId, XtreamIdReservations.SeriesKind, cancellationToken);
         var streamIds = streamIdAssignment.KeyToId;
 
         return action switch
@@ -129,8 +132,8 @@ public static class XtreamEndpoints
             "get_live_streams"      => BuildStreamsResult(context, form, lineup, "live", streamIds),
             "get_vod_streams"       => BuildStreamsResult(context, form, lineup, "vod", streamIds),
             "get_vod_info"          => BuildVodInfoResult(context, form, lineup, streamIdAssignment),
-            "get_series"            => BuildSeriesListResult(context, form, lineup),
-            "get_series_info"       => BuildSeriesInfoResult(context, form, lineup, streamIds),
+            "get_series"            => BuildSeriesListResult(context, form, lineup, seriesReservations),
+            "get_series_info"       => BuildSeriesInfoResult(context, form, lineup, streamIds, seriesReservations),
             _               => Results.Json(Array.Empty<object>(), JsonOptions),
         };
     }
@@ -348,13 +351,20 @@ public static class XtreamEndpoints
     /// Returns one entry per unique series title (grouped from individual episodes),
     /// matching how the standard Xtream Codes API serves the series list.
     /// </summary>
-    private static IResult BuildSeriesListResult(HttpContext context, IFormCollection? form, RenderedLineup lineup)
+    private static IResult BuildSeriesListResult(
+        HttpContext context,
+        IFormCollection? form,
+        RenderedLineup lineup,
+        IReadOnlyDictionary<string, int> reserved)
     {
         var categoryFilter = GetRequestValue(context.Request, form, "category_id");
         var added = ((DateTimeOffset)lineup.SnapshotCreatedUtc).ToUnixTimeSeconds().ToString();
 
         var seriesChannels = lineup.Channels
             .Where(c => c.ContentType == "series");
+
+        // Assigned over every series, so a category filter cannot give one a different ID.
+        var seriesIds = BuildSeriesIdAssignment(seriesChannels.Select(SeriesTitle), reserved);
 
         if (!string.IsNullOrEmpty(categoryFilter))
             seriesChannels = seriesChannels.Where(c =>
@@ -363,7 +373,6 @@ public static class XtreamEndpoints
         var groups = seriesChannels
             .GroupBy(SeriesTitle)
             .ToArray();
-        var seriesIds = BuildSeriesIdAssignment(groups.Select(g => g.Key));
 
         var seriesList = groups
             .Select((g, i) =>
@@ -404,7 +413,8 @@ public static class XtreamEndpoints
         HttpContext context,
         IFormCollection? form,
         RenderedLineup lineup,
-        IReadOnlyDictionary<string, int> streamIds)
+        IReadOnlyDictionary<string, int> streamIds,
+        IReadOnlyDictionary<string, int> reserved)
     {
         var seriesIdParam = GetRequestValue(context.Request, form, "series_id");
         if (!int.TryParse(seriesIdParam, out var requestedSeriesId))
@@ -420,7 +430,7 @@ public static class XtreamEndpoints
             .Where(c => c.ContentType == "series")
             .GroupBy(SeriesTitle)
             .ToArray();
-        var seriesIds = BuildSeriesIdAssignment(groups.Select(g => g.Key));
+        var seriesIds = BuildSeriesIdAssignment(groups.Select(g => g.Key), reserved);
         var identity = seriesIds.IdToKey.GetValueOrDefault(requestedSeriesId)
             ?? seriesIds.LegacyIdToKey.GetValueOrDefault(requestedSeriesId);
         var match = identity is null
@@ -613,7 +623,8 @@ public static class XtreamEndpoints
         }
 
         var streamKey = streamIdCache.TryGetStreamKey(
-            lineup.SnapshotId, lineup.Channels.Select(c => c.StreamKey), numericId);
+            lineup.SnapshotId, lineup.Channels.Select(c => c.StreamKey), numericId,
+            await XtreamIdReservations.LoadAsync(db, access.Binding.ActiveProfileId, XtreamIdReservations.StreamKind, cancellationToken));
 
         if (streamKey is null)
         {
@@ -980,6 +991,7 @@ public static class XtreamEndpoints
     private static async Task ServeXtreamExternalHlsManifestAsync(
         string streamId,
         HttpContext context,
+        ApplicationDbContext db,
         ILineupRenderer lineupRenderer,
         XtreamStreamIdCache streamIdCache,
         StreamRequestResolver streamRequestResolver,
@@ -1013,7 +1025,8 @@ public static class XtreamEndpoints
         }
 
         var streamKey = streamIdCache.TryGetStreamKey(
-            lineup.SnapshotId, lineup.Channels.Select(c => c.StreamKey), numericId);
+            lineup.SnapshotId, lineup.Channels.Select(c => c.StreamKey), numericId,
+            await XtreamIdReservations.LoadAsync(db, access.Binding.ActiveProfileId, XtreamIdReservations.StreamKind, cancellationToken));
         if (streamKey is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -1319,26 +1332,15 @@ public static class XtreamEndpoints
         return (int)(value & 0x7FFF_FFFF);
     }
 
-    private static string SeriesIdentity(string seriesName) => "series:" + seriesName;
+    private static string SeriesIdentity(string seriesName) => XtreamSeriesNaming.Identity(seriesName);
 
-    private static StreamIdAssignment BuildSeriesIdAssignment(IEnumerable<string> seriesNames) =>
-        XtreamStreamIdCache.BuildAssignment(seriesNames.Select(SeriesIdentity));
-
-    /// <summary>
-    /// Extracts the series title from an episode display name by stripping the
-    /// season/episode marker (e.g. "Believers (2020) S01 E01" → "Believers (2020)").
-    /// Falls back to the full display name when no marker is found.
-    /// </summary>
-    private static string ExtractSeriesName(string displayName)
-    {
-        var m = SeriesNameRegex.Match(displayName);
-        return m.Success ? m.Groups[1].Value.Trim() : displayName;
-    }
+    private static StreamIdAssignment BuildSeriesIdAssignment(
+        IEnumerable<string> seriesNames,
+        IReadOnlyDictionary<string, int> reserved) =>
+        XtreamStreamIdCache.BuildAssignment(seriesNames.Select(SeriesIdentity), reserved);
 
     private static string SeriesTitle(RenderedLineupChannel channel) =>
-        string.IsNullOrWhiteSpace(channel.TvgName)
-            ? ExtractSeriesName(channel.DisplayName)
-            : channel.TvgName.Trim();
+        XtreamSeriesNaming.Title(channel.TvgName, channel.DisplayName);
 
     /// <summary>
     /// Extracts the season and episode numbers from a display name.

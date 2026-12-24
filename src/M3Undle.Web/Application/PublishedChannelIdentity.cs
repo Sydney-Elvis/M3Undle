@@ -24,6 +24,7 @@ public static class PublishedChannelIdentity
         string profileId,
         List<ChannelIndexEntry> entries,
         string? previousIndexPath,
+        bool catalogFromCache,
         DateTime nowUtc,
         CancellationToken cancellationToken)
     {
@@ -149,7 +150,38 @@ public static class PublishedChannelIdentity
             entries[i] = entry with { StreamKey = key, ChannelId = row.ChannelId };
         }
 
+        if (catalogFromCache)
+            await KeepCatalogKeysAsync(entries, previousIndexPath, cancellationToken);
+
         await RemoveOrphanedAsync(db, profileId, rows, cancellationToken);
+    }
+
+    // The stored catalog does not hold every input to the movie and episode key derivation, so a
+    // build from it keeps the key already published for the same item.
+    private static async Task KeepCatalogKeysAsync(
+        List<ChannelIndexEntry> entries,
+        string? previousIndexPath,
+        CancellationToken cancellationToken)
+    {
+        if (previousIndexPath is null || !File.Exists(previousIndexPath))
+            return;
+
+        var published = new Dictionary<(string, string?, string), string>();
+        await foreach (var entry in ChannelIndexStore.StreamAllAsync(previousIndexPath, cancellationToken))
+        {
+            if (entry.ProviderChannelId.Length == 0)
+                published.TryAdd((entry.StreamUrl, entry.GroupTitle, entry.DisplayName), entry.StreamKey);
+        }
+
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            if (entry.ProviderChannelId.Length == 0
+                && published.TryGetValue((entry.StreamUrl, entry.GroupTitle, entry.DisplayName), out var key))
+            {
+                entries[i] = entry with { StreamKey = key };
+            }
+        }
     }
 
     // A row goes once its provider channel has been purged and no other source can play it.

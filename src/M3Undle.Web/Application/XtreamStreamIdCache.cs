@@ -86,31 +86,31 @@ public sealed class XtreamStreamIdCache(ILogger<XtreamStreamIdCache> logger)
     /// </para>
     ///
     /// <para>
-    /// <b>Stability note:</b> a key that lands on its preferred slot keeps the same ID across every
-    /// snapshot and restart (the assignment is deterministic — no persisted state). A key that had
-    /// to be <i>relocated</i> by probing, however, can shift to a different slot when the lineup
-    /// changes, because a newly added key sharing its preferred slot with an earlier ordinal can
-    /// claim that slot first. When that happens the relocated channel's advertised ID moves, and a
-    /// client still requesting the old ID resolves to whichever key now occupies it (not a 404).
-    /// This affects only the handful of keys that actually collide (rare for realistic lineups) and
-    /// self-heals on the client's next lineup pull; it is the one guarantee the retired persistent
-    /// stream-ID map provided that this scheme trades away for having no schema/migration footprint.
+    /// <b>Stability note:</b> a key on its preferred slot keeps that ID across snapshots and restarts.
+    /// Keys that compete for a slot are kept in place by <see cref="XtreamIdReservations"/>, which
+    /// supplies them as <paramref name="reserved"/>.
     /// </para>
     /// </summary>
-    public static StreamIdAssignment BuildAssignment(IEnumerable<string> streamKeys)
+    public static StreamIdAssignment BuildAssignment(
+        IEnumerable<string> streamKeys,
+        IReadOnlyDictionary<string, int>? reserved = null)
     {
         var idToKey = new Dictionary<int, string>();
         var keyToId = new Dictionary<string, int>(StringComparer.Ordinal);
         var legacyIdToKey = new Dictionary<int, string>();
+
+        // A reserved ID goes to its own key or to nobody, even while that key is out of the lineup.
+        var reservedIds = reserved?.Values.ToHashSet() ?? [];
 
         foreach (var key in streamKeys
                      .Where(static k => !string.IsNullOrEmpty(k))
                      .Distinct(StringComparer.Ordinal)
                      .OrderBy(static k => k, StringComparer.Ordinal))
         {
-            var id = ToStreamId(key);
+            var isReserved = reserved is not null && reserved.ContainsKey(key);
+            var id = isReserved ? reserved![key] : ToStreamId(key);
             var probes = 0;
-            while (!idToKey.TryAdd(id, key))
+            while ((!isReserved && reservedIds.Contains(id)) || !idToKey.TryAdd(id, key))
             {
                 id = id == MaxStreamId ? 1 : id + 1;
                 if (++probes > MaxStreamId)
@@ -137,7 +137,10 @@ public sealed class XtreamStreamIdCache(ILogger<XtreamStreamIdCache> logger)
     /// (ID → key) call this with the same snapshot lineup, so the IDs they advertise and resolve
     /// always agree. The assignment is rebuilt only when the active snapshot changes.
     /// </summary>
-    public StreamIdAssignment GetAssignment(string snapshotId, IEnumerable<string> streamKeys)
+    public StreamIdAssignment GetAssignment(
+        string snapshotId,
+        IEnumerable<string> streamKeys,
+        IReadOnlyDictionary<string, int>? reserved = null)
     {
         var snapshot = _cache;
         if (snapshot is not null && snapshot.SnapshotId == snapshotId)
@@ -149,7 +152,7 @@ public sealed class XtreamStreamIdCache(ILogger<XtreamStreamIdCache> logger)
             if (snapshot is not null && snapshot.SnapshotId == snapshotId)
                 return snapshot.Assignment;
 
-            var assignment = BuildAssignment(streamKeys);
+            var assignment = BuildAssignment(streamKeys, reserved);
 
             var relocated = assignment.KeyToId.Count(kv => ToStreamId(kv.Key) != kv.Value);
             logger.LogInformation(
@@ -169,9 +172,13 @@ public sealed class XtreamStreamIdCache(ILogger<XtreamStreamIdCache> logger)
     /// Current IDs resolve first; a legacy (pre-cap) ID still cached by a client resolves via the
     /// backward-compatibility bridge. Returns <c>null</c> if the ID is not present.
     /// </summary>
-    public string? TryGetStreamKey(string snapshotId, IEnumerable<string> streamKeys, int streamId)
+    public string? TryGetStreamKey(
+        string snapshotId,
+        IEnumerable<string> streamKeys,
+        int streamId,
+        IReadOnlyDictionary<string, int>? reserved = null)
     {
-        var assignment = GetAssignment(snapshotId, streamKeys);
+        var assignment = GetAssignment(snapshotId, streamKeys, reserved);
         return assignment.IdToKey.GetValueOrDefault(streamId)
             ?? assignment.LegacyIdToKey.GetValueOrDefault(streamId);
     }

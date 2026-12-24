@@ -67,10 +67,11 @@ public sealed class StreamRequestResolver(ApplicationDbContext db, ILogger<Strea
 
         // Source order is read on every tune, so a change applies without a rebuild.
         var assigned = routeMode == StreamRouteMode.SharedLiveSession
-            ? await ReadAssignedSourcesAsync(access.Binding.ActiveProfileId, providerChannelId, ct)
+            ? await ReadAssignedSourcesAsync(access.Binding.ActiveProfileId, entry.ChannelId, providerChannelId, ct)
             : [];
         var hasBackups = assigned.Count > 1;
-        var sources = hasBackups ? assigned : [new ProviderChannelLookup(providerId, providerChannelId, streamUrl)];
+        // Assigned sources also cover a channel whose own provider channel has been deleted.
+        var sources = assigned.Count > 0 ? assigned : [new ProviderChannelLookup(providerId, providerChannelId, streamUrl)];
 
         var descriptors = new List<StreamSourceDescriptor>(sources.Count);
         foreach (var source in sources)
@@ -125,13 +126,17 @@ public sealed class StreamRequestResolver(ApplicationDbContext db, ILogger<Strea
 
     private async Task<List<ProviderChannelLookup>> ReadAssignedSourcesAsync(
         string profileId,
+        string? publishedChannelId,
         string providerChannelId,
         CancellationToken ct)
     {
         var channelId = await db.ChannelSources
             .AsNoTracking()
-            .Where(x => x.ProviderChannelId == providerChannelId && x.Channel.ProfileId == profileId && x.Channel.Enabled)
-            .OrderBy(x => x.Priority)
+            .Where(x => (x.ChannelId == publishedChannelId || x.ProviderChannelId == providerChannelId)
+                        && x.Channel.ProfileId == profileId && x.Channel.Enabled)
+            // The published channel's own list wins over another channel that uses this one as a source.
+            .OrderByDescending(x => x.ChannelId == publishedChannelId)
+            .ThenBy(x => x.Priority)
             .Select(x => x.ChannelId)
             .FirstOrDefaultAsync(ct);
 

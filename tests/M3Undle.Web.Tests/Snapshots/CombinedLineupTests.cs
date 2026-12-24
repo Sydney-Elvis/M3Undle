@@ -1,0 +1,352 @@
+using System.Net;
+using M3Undle.Web.Application;
+using M3Undle.Web.Application.Epg;
+using M3Undle.Web.Data.Entities;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Fixtures = M3Undle.Web.Tests.Snapshots.SnapshotHandlingTests;
+
+namespace M3Undle.Web.Tests.Snapshots;
+
+[TestClass]
+public sealed class CombinedLineupTests
+{
+    private static string Live(string group, string name, string host, int id) =>
+        $"#EXTINF:-1 tvg-id=\"{name}.example\" group-title=\"{group}\",{name}\nhttp://{host}.example.invalid/live/alice/s3cret/{id}.ts\n";
+
+    private static readonly string PrimaryPlaylist = "#EXTM3U\n" + Live("Sports", "Alpha", "a", 1) + Live("Sports", "Charlie", "a", 2);
+    private static readonly string BackupPlaylist = "#EXTM3U\n" + Live("Sports", "Bravo", "b", 1);
+
+    [TestMethod]
+    public async Task BindingASecondProvider_PublishesBoth_WithoutMovingTheFirst()
+    {
+        await using var test = await TwoProviders.CreateAsync();
+        await test.RefreshAsync(PrimaryPlaylist, backup: null);
+        await test.IncludeGroupsAsync("provider-a", autoNumberFrom: 100);
+        var alone = await test.BuildAsync();
+
+        await test.RefreshAsync(PrimaryPlaylist, BackupPlaylist);
+        await test.IncludeGroupsAsync("provider-b", autoNumberFrom: 100);
+        var combined = await test.BuildAsync();
+
+        CollectionAssert.AreEqual(new[] { "Alpha", "Charlie", "Bravo" }, combined.Select(x => x.DisplayName).ToArray());
+        CollectionAssert.AreEqual(
+            alone.Select(x => (x.StreamKey, x.TvgChno)).ToArray(),
+            combined.Where(x => x.ProviderId == "provider-a").Select(x => (x.StreamKey, x.TvgChno)).ToArray());
+        Assert.AreEqual(102, combined.Single(x => x.DisplayName == "Bravo").TvgChno, "The second provider takes what the first left free.");
+    }
+
+    [TestMethod]
+    public async Task ProviderWithNoIncludedGroups_DoesNotChangeTheLineup()
+    {
+        await using var test = await TwoProviders.CreateAsync();
+        await test.RefreshAsync(PrimaryPlaylist, backup: null);
+        await test.IncludeGroupsAsync("provider-a");
+        var before = await test.BuildAsync();
+
+        await test.RefreshAsync(PrimaryPlaylist, BackupPlaylist);
+
+        CollectionAssert.AreEqual(before.ToArray(), (await test.BuildAsync()).ToArray());
+    }
+
+    [TestMethod]
+    public async Task FailedRefreshOfOneProvider_KeepsItsChannels()
+    {
+        await using var test = await TwoProviders.CreateAsync();
+        await test.PublishBothAsync();
+
+        await test.RefreshAsync(PrimaryPlaylist + Live("Sports", "Delta", "a", 3), backup: null);
+        var lineup = await test.ReadLineupAsync();
+
+        CollectionAssert.AreEquivalent(new[] { "Alpha", "Charlie", "Delta", "Bravo" }, lineup.Select(x => x.DisplayName).ToArray());
+    }
+
+    [TestMethod]
+    public async Task AnUnexpectedlyEmptyLineup_IsNotPublished()
+    {
+        await using var test = await TwoProviders.CreateAsync();
+        await test.PublishBothAsync();
+        var before = await test.ReadLineupAsync();
+
+        await using (var db = test.Fixture.CreateDbContext())
+            await db.ProviderChannels.ExecuteUpdateAsync(s => s.SetProperty(x => x.Active, false));
+
+        CollectionAssert.AreEqual(before.ToArray(), (await test.BuildAsync()).ToArray());
+    }
+
+    [TestMethod]
+    [DataRow(false, DisplayName = "disabled")]
+    [DataRow(true, DisplayName = "deleted")]
+    public async Task PrimaryGone_ChannelKeepsItsIdentity_AndUsesTheBackup(bool delete)
+    {
+        await using var test = await TwoProviders.CreateAsync();
+        await test.RefreshAsync(PrimaryPlaylist, BackupPlaylist);
+        await test.IncludeGroupsAsync("provider-a", autoNumberFrom: 100);
+        var before = (await test.BuildAsync()).Single(x => x.DisplayName == "Alpha");
+        await test.AssignBackupAsync(before.ChannelId!, "Alpha", "Bravo");
+
+        await using (var db = test.Fixture.CreateDbContext())
+        {
+            if (delete)
+            {
+                await db.ChannelSources.Where(x => x.ProviderId == "provider-a").ExecuteDeleteAsync();
+                await db.ProfileGroupFilters.Where(x => x.ProviderGroup.ProviderId == "provider-a").ExecuteDeleteAsync();
+                await db.ProviderChannels.Where(x => x.ProviderId == "provider-a").ExecuteDeleteAsync();
+                await db.ProviderGroups.Where(x => x.ProviderId == "provider-a").ExecuteDeleteAsync();
+                await db.ProfileProviders.Where(x => x.ProviderId == "provider-a").ExecuteDeleteAsync();
+            }
+            else
+            {
+                await db.Providers.Where(x => x.ProviderId == "provider-a")
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.Enabled, false));
+            }
+        }
+
+        var after = (await test.BuildAsync()).Single();
+
+        Assert.AreEqual(before.StreamKey, after.StreamKey);
+        Assert.AreEqual(before.TvgChno, after.TvgChno);
+        Assert.AreEqual(before.TvgId, after.TvgId);
+        Assert.AreEqual(before.GroupTitle, after.GroupTitle);
+        Assert.AreEqual("provider-b", after.ProviderId);
+        StringAssert.Contains(after.StreamUrl, "b.example.invalid");
+    }
+
+    [TestMethod]
+    public async Task BackupInAnExcludedGroup_StaysSynced_AndOutOfTheLineup()
+    {
+        await using var test = await TwoProviders.CreateAsync();
+        await test.RefreshAsync(PrimaryPlaylist, BackupPlaylist);
+        await test.IncludeGroupsAsync("provider-a");
+        var alpha = (await test.BuildAsync()).Single(x => x.DisplayName == "Alpha");
+        await test.AssignBackupAsync(alpha.ChannelId!, "Alpha", "Bravo");
+        await using (var db = test.Fixture.CreateDbContext())
+        {
+            await db.ProfileGroupFilters.Where(x => x.ProviderGroup.ProviderId == "provider-b")
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Decision, "exclude"));
+        }
+
+        await test.RefreshAsync(PrimaryPlaylist, BackupPlaylist);
+
+        await using var verify = test.Fixture.CreateDbContext();
+        Assert.IsTrue((await verify.ProviderChannels.SingleAsync(x => x.DisplayName == "Bravo")).Active);
+        Assert.IsFalse((await test.ReadLineupAsync()).Any(x => x.DisplayName == "Bravo"));
+    }
+
+    [TestMethod]
+    public async Task ExcludedPrimaryGroup_StaysOutOfTheLineup_EvenWithABackup()
+    {
+        await using var test = await TwoProviders.CreateAsync();
+        await test.RefreshAsync(PrimaryPlaylist, BackupPlaylist);
+        await test.IncludeGroupsAsync("provider-a");
+        var alpha = (await test.BuildAsync()).Single(x => x.DisplayName == "Alpha");
+        await test.AssignBackupAsync(alpha.ChannelId!, "Alpha", "Bravo");
+        await using (var db = test.Fixture.CreateDbContext())
+        {
+            await db.ProfileGroupFilters.Where(x => x.ProviderGroup.ProviderId == "provider-a")
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Decision, "exclude"));
+        }
+
+        await test.RefreshAsync(PrimaryPlaylist, BackupPlaylist);
+
+        Assert.IsEmpty(await test.ReadLineupAsync());
+    }
+
+    [TestMethod]
+    public async Task MoviesAndEpisodes_KeepTheirKeys_WhenBuiltFromTheStoredCatalog()
+    {
+        const string catalog =
+            "#EXTM3U\n" +
+            "#EXTINF:-1 tvg-id=\"film.example\" group-title=\"Films\",Some Film\n" +
+            "http://a.example.invalid/movie/alice/s3cret/10.mp4\n" +
+            "#EXTINF:-1 tvg-id=\"show.example\" group-title=\"Shows\",Some Show S01 E01\n" +
+            "http://a.example.invalid/series/alice/s3cret/11.mkv\n";
+        await using var test = await TwoProviders.CreateAsync();
+        await using (var db = test.Fixture.CreateDbContext())
+        {
+            await db.Providers.ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.IncludeVod, true)
+                .SetProperty(x => x.IncludeSeries, true));
+        }
+
+        await test.RefreshAsync(catalog, backup: null);
+        var fetched = await test.ReadLineupAsync();
+        var built = await test.BuildAsync();
+
+        Assert.HasCount(2, fetched);
+        CollectionAssert.AreEquivalent(fetched.Select(x => x.StreamKey).ToArray(), built.Select(x => x.StreamKey).ToArray());
+    }
+
+    [TestMethod]
+    public async Task ContestedXtreamId_StaysWithTheItemPublishedFirst()
+    {
+        // Two keys wanting one ID, where the newcomer would win on ordering alone.
+        var seen = new Dictionary<int, string>();
+        string newcomer = string.Empty, published = string.Empty;
+        for (var i = 0; newcomer.Length == 0; i++)
+        {
+            var key = $"key-{i:D7}";
+            if (!seen.TryAdd(XtreamStreamIdCache.ToStreamId(key), key))
+                (newcomer, published) = (seen[XtreamStreamIdCache.ToStreamId(key)], key);
+        }
+
+        await using var fixture = await Fixtures.CreateFixtureAsync();
+        await using var db = fixture.CreateDbContext();
+        db.Profiles.Add(Fixtures.NewProfile("profile-1"));
+        var preferred = XtreamStreamIdCache.ToStreamId(published);
+        var directory = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var index = Path.Combine(directory, "channel_index.ndjson");
+            await ChannelIndexStore.WriteAsync(index, Path.ChangeExtension(index, ".idx"), [Entry(published)], default);
+
+            await XtreamIdReservations.UpdateAsync(db, "profile-1", [Entry(published), Entry(newcomer)], index, default);
+            await db.SaveChangesAsync();
+
+            var reserved = await XtreamIdReservations.LoadAsync(db, "profile-1", XtreamIdReservations.StreamKind, default);
+            var assignment = XtreamStreamIdCache.BuildAssignment([published, newcomer], reserved);
+            Assert.AreEqual(preferred, assignment.KeyToId[published]);
+            Assert.AreNotEqual(preferred, assignment.KeyToId[newcomer]);
+
+            // The holder leaving does not hand its ID to the other item.
+            Assert.AreEqual(assignment.KeyToId[newcomer], XtreamStreamIdCache.BuildAssignment([newcomer], reserved).KeyToId[newcomer]);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+
+        static ChannelIndexEntry Entry(string key) =>
+            new(key, key, null, null, null, null, null, key, $"http://a.example.invalid/live/{key}.ts");
+    }
+
+    [TestMethod]
+    public void GuideMerge_TakesEachIdFromTheFirstProviderWithProgrammes()
+    {
+        const string first = "<tv><channel id=\"x\"><display-name>First X</display-name></channel><channel id=\"y\"><display-name>First Y</display-name></channel>"
+            + "<programme channel=\"y\" start=\"1\"><title>Y one</title></programme></tv>";
+        const string second = "<tv><channel id=\"x\"><display-name>Second X</display-name></channel><channel id=\"y\"><display-name>Second Y</display-name></channel>"
+            + "<programme channel=\"x\" start=\"1\"><title>X two</title></programme><programme channel=\"y\" start=\"1\"><title>Y two</title></programme></tv>";
+
+        var merged = XmltvMerger.Merge([first, second]);
+
+        StringAssert.Contains(merged, "Second X");
+        StringAssert.Contains(merged, "X two");
+        StringAssert.Contains(merged, "First Y");
+        StringAssert.Contains(merged, "Y one");
+        Assert.IsFalse(merged.Contains("Y two") || merged.Contains("First X") || merged.Contains("Second Y"));
+    }
+
+    private sealed class TwoProviders(Fixtures.TestFixture fixture, string directory) : IAsyncDisposable
+    {
+        public Fixtures.TestFixture Fixture { get; } = fixture;
+
+        public static async Task<TwoProviders> CreateAsync()
+        {
+            var fixture = await Fixtures.CreateFixtureAsync();
+            await using var db = fixture.CreateDbContext();
+            db.Profiles.Add(Fixtures.NewProfile("profile-1"));
+            var priority = 1;
+            foreach (var id in (string[])["provider-a", "provider-b"])
+            {
+                var provider = Fixtures.NewProvider(id);
+                provider.PlaylistUrl = $"http://{id}.example.invalid/list.m3u";
+                provider.XmltvUrl = null;
+                db.Providers.Add(provider);
+                var link = Fixtures.NewProfileProvider(id, "profile-1");
+                link.Priority = priority++;
+                db.ProfileProviders.Add(link);
+            }
+
+            await db.SaveChangesAsync();
+            return new TwoProviders(fixture, Directory.CreateTempSubdirectory().FullName);
+        }
+
+        /// <summary>Runs a full refresh. A provider given no playlist fails to fetch.</summary>
+        public async Task RefreshAsync(string primary, string? backup)
+        {
+            await using var db = Fixture.CreateDbContext();
+            var handler = new Playlists(primary, backup);
+            await Fixtures.CreateBuilder(db, HttpStatusCode.OK, "", directory, handler: handler).RunAsync(CancellationToken.None);
+        }
+
+        public async Task PublishBothAsync()
+        {
+            await RefreshAsync(PrimaryPlaylist, BackupPlaylist);
+            await IncludeGroupsAsync("provider-a");
+            await IncludeGroupsAsync("provider-b");
+            await BuildAsync();
+        }
+
+        public async Task IncludeGroupsAsync(string providerId, int? autoNumberFrom = null)
+        {
+            await using var db = Fixture.CreateDbContext();
+            await db.ProfileGroupFilters
+                .Where(x => x.ProviderGroup.ProviderId == providerId)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(x => x.Decision, "include")
+                    .SetProperty(x => x.ChannelMode, "all")
+                    .SetProperty(x => x.AutoNumStart, autoNumberFrom)
+                    .SetProperty(x => x.AutoNumEnd, autoNumberFrom + 10));
+        }
+
+        public async Task AssignBackupAsync(string channelId, string primaryName, string backupName)
+        {
+            await using var db = Fixture.CreateDbContext();
+            var priority = 1;
+            foreach (var name in (string[])[primaryName, backupName])
+            {
+                var channel = await db.ProviderChannels.SingleAsync(x => x.DisplayName == name);
+                db.ChannelSources.Add(new ChannelSource
+                {
+                    ChannelSourceId = Guid.NewGuid().ToString(),
+                    ChannelId = channelId,
+                    ProviderId = channel.ProviderId,
+                    ProviderChannelId = channel.ProviderChannelId,
+                    Priority = priority++,
+                    Enabled = true,
+                    HealthState = "unknown",
+                    CreatedUtc = DateTime.UtcNow,
+                    UpdatedUtc = DateTime.UtcNow,
+                });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        public async Task<List<ChannelIndexEntry>> BuildAsync()
+        {
+            await using (var db = Fixture.CreateDbContext())
+                await Fixtures.CreateBuilder(db, HttpStatusCode.OK, "", directory).BuildOnlyAsync(CancellationToken.None);
+
+            return await ReadLineupAsync();
+        }
+
+        public async Task<List<ChannelIndexEntry>> ReadLineupAsync()
+        {
+            await using var db = Fixture.CreateDbContext();
+            var path = (await db.Snapshots.SingleAsync(x => x.Status == "active")).ChannelIndexPath;
+            var entries = new List<ChannelIndexEntry>();
+            await foreach (var entry in ChannelIndexStore.StreamAllAsync(path, CancellationToken.None))
+                entries.Add(entry);
+            return entries;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Fixture.DisposeAsync();
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private sealed class Playlists(string primary, string? backup) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var content = request.RequestUri!.Host.StartsWith("provider-a", StringComparison.Ordinal) ? primary : backup;
+            return Task.FromResult(content is null
+                ? new HttpResponseMessage(HttpStatusCode.InternalServerError)
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(content) });
+        }
+    }
+}

@@ -107,6 +107,17 @@ public sealed class SourceFallbackTests
     }
 
     [TestMethod]
+    public async Task Resolve_DeletedPrimaryChannel_PlaysTheRemainingSource()
+    {
+        await using var fixture = await Fixture.CreateAsync(SourceBehaviour.Media, SourceBehaviour.Media, primaryDeleted: true);
+
+        var attachment = await fixture.TuneAsync();
+
+        Assert.AreEqual("provider-b", attachment.Source.ProviderId);
+        CollectionAssert.AreEqual(new[] { UrlB }, fixture.Upstream.Requests);
+    }
+
+    [TestMethod]
     public async Task Resolve_ChannelWithoutBackup_KeepsTheSingleSourcePath()
     {
         await using var fixture = await Fixture.CreateAsync(SourceBehaviour.Media, SourceBehaviour.Media, assignBackup: false);
@@ -250,7 +261,8 @@ public sealed class SourceFallbackTests
             SourceBehaviour backup,
             bool assignBackup = true,
             bool primaryEnabled = true,
-            int? primaryLimit = null)
+            int? primaryLimit = null,
+            bool primaryDeleted = false)
         {
             var directory = Path.Combine(Path.GetTempPath(), "m3undle-source-fallback-tests", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(directory);
@@ -320,7 +332,7 @@ public sealed class SourceFallbackTests
             await ChannelIndexStore.WriteAsync(
                 indexPath,
                 ChannelIndexStore.GetIdxPath(indexPath),
-                [new ChannelIndexEntry("key-live", "Test Channel", null, null, null, "News", 1, "channel-a", UrlA)],
+                [new ChannelIndexEntry("key-live", "Test Channel", null, null, null, "News", 1, "channel-a", UrlA, "provider-a", assignBackup ? "canonical-1" : null)],
                 CancellationToken.None);
             db.Snapshots.Add(new Snapshot
             {
@@ -329,6 +341,12 @@ public sealed class SourceFallbackTests
                 ChannelCountPublished = 1, LiveChannelCount = 1,
             });
             await db.SaveChangesAsync();
+
+            if (primaryDeleted)
+            {
+                await db.ChannelSources.Where(x => x.ProviderChannelId == "channel-a").ExecuteDeleteAsync();
+                await db.ProviderChannels.Where(x => x.ProviderChannelId == "channel-a").ExecuteDeleteAsync();
+            }
 
             var upstream = new FakeUpstream(new() { [UrlA] = primary, [UrlB] = backup });
             var reconnect = Options.Create(new ReconnectOptions());
