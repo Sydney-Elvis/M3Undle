@@ -4,7 +4,9 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 
 ---
 
-## [Unreleased]
+## [v1.1.1] — 2026-12-27
+
+Fixes Channel Mapping on large catalogs and Auto-update groups, lets you see the channel lineup before building it, and keeps provider logins out of logs and previews.
 
 ### Security
 
@@ -24,6 +26,18 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 ### Core package
 
 - `M3Undle.Core` is now versioned `1.0.0-beta.2`. `UrlRedactor.RedactToOrigin` is new, and the MPEG-TS types are no longer public because only M3Undle itself uses them
+
+### Upgrade notes
+
+- No database migration
+- Auto-update groups without a Start # are marked **Required** in Channel Mapping and stay unnumbered until you set one
+
+**Container images**
+
+```text
+ghcr.io/sydney-elvis/m3undle:v1.1.1
+ghcr.io/sydney-elvis/m3undle:latest
+```
 
 ---
 
