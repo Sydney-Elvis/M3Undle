@@ -12,6 +12,10 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 
 ### Fixed
 
+- **Build Output no longer fails on very large catalogs.** A provider with more than 32,766 series hit a SQLite limit (`too many SQL variables`), so lineup changes were only published by a full refresh
+- **Auto-update and custom group channels now appear under Mapped** in Channel Mapping. Numbers assigned during a build are shown after the first build or refresh on this version
+- **Start # on a combined group is now saved.** It was only used while ticking channels and was lost on reload, and it had no effect in Auto-update mode. Groups in Auto-update mode are marked with an **auto** chip
+- Channel Mapping now shows an error when building output fails, instead of only stopping the progress indicator
 - A stray quote in an M3U channel's attributes no longer leaves the channel without its name, or with attribute text as its name. An affected channel gets its real name on the next refresh, which also gives it a new stream key
 
 ### Core package

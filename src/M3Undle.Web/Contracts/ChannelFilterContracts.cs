@@ -250,6 +250,8 @@ public sealed class MappedChannelPanelItem
     public bool IsLive { get; set; }
     public string FilterId { get; set; } = string.Empty;
     public string? OutputName { get; set; }
+    /// <summary>Set for a custom group's channel, which has no <see cref="FilterId"/>.</summary>
+    public string? CustomGroupId { get; set; }
 }
 
 public sealed class WhatsOnThisWeekResponse

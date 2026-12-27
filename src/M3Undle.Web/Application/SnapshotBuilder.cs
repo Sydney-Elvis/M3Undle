@@ -915,6 +915,7 @@ public sealed class SnapshotBuilder(
         var xmltvPath = Path.Combine(snapshotDir, "guide.xml");
 
         await ChannelIndexStore.WriteAsync(channelIndexPath, channelIndexIdxPath, channelIndex, cancellationToken);
+        await PublishedLiveChannelStore.WriteAsync(channelIndexPath, channelIndex, cancellationToken);
         await File.WriteAllTextAsync(xmltvPath, xmltvContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken);
 
         int liveCount = 0, vodCount = 0;
@@ -944,6 +945,10 @@ public sealed class SnapshotBuilder(
             {
                 logger.LogWarning(ex, "Failed to delete no-op snapshot directory {Dir}.", snapshotDir);
             }
+
+            // A snapshot kept from an earlier release has no live channel list yet.
+            if (File.Exists(prevSnapshot.ChannelIndexPath) && !PublishedLiveChannelStore.Exists(prevSnapshot.ChannelIndexPath))
+                await PublishedLiveChannelStore.WriteAsync(prevSnapshot.ChannelIndexPath, channelIndex, cancellationToken);
 
             logger.LogInformation(
                 "No published change detected for profile {ProfileId} — keeping existing active snapshot {SnapshotId}.",
@@ -1122,7 +1127,10 @@ public sealed class SnapshotBuilder(
             var outputName = group.Key;
 
             var parentFilter = includedGroups.Values
-                .FirstOrDefault(f => string.Equals(f.OutputName, outputName, StringComparison.Ordinal));
+                .Where(f => string.Equals(f.OutputName, outputName, StringComparison.Ordinal))
+                // A member added to a combined group later has no start number of its own.
+                .OrderBy(f => f.AutoNumStart ?? int.MaxValue)
+                .FirstOrDefault();
 
             var withNum = group
                 .Where(x => x.ExplicitNumber.HasValue)

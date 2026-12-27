@@ -287,6 +287,131 @@ public sealed class ChannelMappingPageServiceTests
         Assert.IsTrue(await verifyDb.ProviderGroups.AnyAsync(x => x.ProviderGroupId == "group-1"));
     }
 
+    [TestMethod]
+    public async Task GetMappedChannelsPanelAsync_AutoUpdateGroup_ListsPublishedChannelsWithNumbers()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        await SeedBasicMappingGraphAsync(fixture);
+        var snapshotDir = Directory.CreateTempSubdirectory("m3undle-panel-");
+
+        try
+        {
+            var indexPath = Path.Combine(snapshotDir.FullName, "channel_index.ndjson");
+            await PublishedLiveChannelStore.WriteAsync(indexPath,
+            [
+                PublishedEntry("Second", "USA LOCALS", 151),
+                PublishedEntry("First", "USA LOCALS", 150),
+                PublishedEntry("Unnumbered", "USA LOCALS", null),
+                PublishedEntry("Other group", "SPORTS", 200),
+            ], CancellationToken.None);
+
+            await using (var scope = fixture.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var filter = await db.ProfileGroupFilters.SingleAsync(x => x.ProfileGroupFilterId == "filter-1");
+                filter.Decision = LineupReviewSemantics.GroupDecisionInclude;
+                filter.ChannelMode = LineupReviewSemantics.GroupModeAutoUpdate;
+                db.Snapshots.Add(new Snapshot
+                {
+                    SnapshotId = "snapshot-1",
+                    ProfileId = "profile-1",
+                    CreatedUtc = DateTime.UtcNow,
+                    Status = "active",
+                    PlaylistPath = string.Empty,
+                    XmltvPath = string.Empty,
+                    ChannelIndexPath = indexPath,
+                    StatusJsonPath = string.Empty,
+                });
+                await db.SaveChangesAsync();
+            }
+
+            var service = new ChannelMappingPageService(
+                fixture.Services.GetRequiredService<IServiceScopeFactory>(),
+                new TestRefreshTrigger(),
+                new AppEventBus());
+
+            var items = await service.GetMappedChannelsPanelAsync("profile-1", CancellationToken.None);
+
+            CollectionAssert.AreEqual(new[] { "First", "Second", "Unnumbered" }, items.Select(x => x.DisplayName).ToArray());
+            CollectionAssert.AreEqual(new int?[] { 150, 151, null }, items.Select(x => x.ChannelNumber).ToArray());
+            Assert.IsTrue(items.All(x => x.IsLive && x.FilterId == "filter-1"));
+        }
+        finally
+        {
+            snapshotDir.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task GetMappedChannelsPanelAsync_CustomGroup_ListsSavedAndPublishedChannelsOnce()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        await SeedBasicMappingGraphAsync(fixture);
+        var snapshotDir = Directory.CreateTempSubdirectory("m3undle-panel-");
+
+        try
+        {
+            var indexPath = Path.Combine(snapshotDir.FullName, "channel_index.ndjson");
+            await PublishedLiveChannelStore.WriteAsync(indexPath,
+            [
+                PublishedEntry("NY | ABC", "Favorites", 500),
+                PublishedEntry("Numbered at build", "Favorites", 501),
+            ], CancellationToken.None);
+
+            await using (var scope = fixture.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var now = DateTime.UtcNow;
+                db.ProfileCustomGroups.Add(new ProfileCustomGroup
+                {
+                    CustomGroupId = "custom-1",
+                    ProfileId = "profile-1",
+                    Name = "Favorites",
+                    CreatedUtc = now,
+                    UpdatedUtc = now,
+                });
+                db.ProfileCustomGroupChannels.Add(new ProfileCustomGroupChannel
+                {
+                    CustomGroupChannelId = "custom-row-1",
+                    CustomGroupId = "custom-1",
+                    ProviderChannelId = "channel-1",
+                    ChannelNumber = 500,
+                    CreatedUtc = now,
+                    UpdatedUtc = now,
+                });
+                db.Snapshots.Add(new Snapshot
+                {
+                    SnapshotId = "snapshot-1",
+                    ProfileId = "profile-1",
+                    CreatedUtc = now.AddMinutes(1),
+                    Status = "active",
+                    PlaylistPath = string.Empty,
+                    XmltvPath = string.Empty,
+                    ChannelIndexPath = indexPath,
+                    StatusJsonPath = string.Empty,
+                });
+                await db.SaveChangesAsync();
+            }
+
+            var service = new ChannelMappingPageService(
+                fixture.Services.GetRequiredService<IServiceScopeFactory>(),
+                new TestRefreshTrigger(),
+                new AppEventBus());
+
+            var items = await service.GetMappedChannelsPanelAsync("profile-1", CancellationToken.None);
+
+            CollectionAssert.AreEqual(new int?[] { 500, 501 }, items.Select(x => x.ChannelNumber).ToArray());
+            Assert.IsTrue(items.All(x => x.IsLive && x.CustomGroupId == "custom-1"));
+        }
+        finally
+        {
+            snapshotDir.Delete(recursive: true);
+        }
+    }
+
+    private static ChannelIndexEntry PublishedEntry(string name, string group, int? number)
+        => new(name, name, null, null, null, group, number, name, $"http://example.com/{name}.ts");
+
     private static async Task SeedBasicMappingGraphAsync(TestFixture fixture)
     {
         await using var scope = fixture.Services.CreateAsyncScope();
