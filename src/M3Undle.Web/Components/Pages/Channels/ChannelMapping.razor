@@ -398,6 +398,12 @@
                                     </MudTooltip>
                                 </div>
 
+                                @if (!isExcluded && isAutoMode)
+                                {
+                                    <MudTooltip Text="@AutoModeTooltip" Arrow="true">
+                                        <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">auto</MudChip>
+                                    </MudTooltip>
+                                }
                                 @if (filter.IsEmptyStale)
                                 {
                                     <MudTooltip Text="Empty and gone from the provider for a while, but kept because notifications are on — click to remove" Arrow="true">
@@ -432,6 +438,8 @@
                         <!-- Start # -->
                         <MudNumericField T="int?"
                                          Value="@filter.AutoNumStart"
+                                         Error="@(!isExcluded && isAutoMode && filter.AutoNumStart is null)"
+                                         ErrorText="Required"
                                          ValueChanged="@(v => OnAutoNumStartChanged(filter, v))"
                                          Label="Start #"
                                          Placeholder="—"
@@ -712,8 +720,10 @@
 
                             <!-- Start # -->
                             <MudNumericField T="int?"
-                                             Value="@((int?)GetParentStartNum(parent.OutputName))"
-                                             ValueChanged="@(v => OnParentStartNumChanged(parent.OutputName, v))"
+                                             Value="@GetParentAutoNumStart(parent)"
+                                             Error="@(GetParentAutoNumStart(parent) is null && parent.Members.Any(m => !IsExcluded(m) && IsAutoMode(m)))"
+                                             ErrorText="Required"
+                                             ValueChanged="@(v => OnParentStartNumChangedAsync(parent, v))"
                                              Label="Start #"
                                              Placeholder="—"
                                              Margin="Margin.Dense"
@@ -721,6 +731,7 @@
                                              Disabled="@allExcluded"
                                              HideSpinButtons="true"
                                              Style="width:72px;"
+                                             DebounceInterval="800"
                                              Immediate="true" />
 
                             <!-- Channel count (selected/total or total only when not loaded) -->
@@ -728,6 +739,12 @@
                                 @(selectedChannels < 0 ? $"0/{totalChannels:N0} ch" : $"{selectedChannels:N0}/{totalChannels:N0} ch")
                             </MudText>
 
+                            @if (parent.Members.Any(m => !IsExcluded(m) && IsAutoMode(m)))
+                            {
+                                <MudTooltip Text="@AutoModeTooltip" Arrow="true">
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">auto</MudChip>
+                                </MudTooltip>
+                            }
                             @if (pendingCount > 0)
                             {
                                 <MudTooltip Text="@($"{pendingCount} newly discovered member group{(pendingCount != 1 ? "s" : "")}.")" Arrow="true">
@@ -1002,7 +1019,7 @@
                 var cgChannels = _cgChannelCache.GetValueOrDefault(cg.CustomGroupId) ?? [];
                 var cgLinks = _cgLinksCache.GetValueOrDefault(cg.CustomGroupId) ?? [];
 
-                <MudPaper Elevation="1" Class="mb-1 pa-2" Style="@cgRowStyle">
+                <MudPaper id="@("cg-" + SanitizeDomId(cg.CustomGroupId))" Elevation="1" Class="mb-1 pa-2" Style="@cgRowStyle">
                     <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Wrap="Wrap.Wrap">
 
                         @if (_cgEditingId == cg.CustomGroupId)
@@ -1043,6 +1060,8 @@
 
                         <MudNumericField T="int?"
                                          Value="@cg.AutoNumStart"
+                                         Error="@(!cgIsExcluded && cg.AutoNumStart is null && IsAutoModeValue(cg.ChannelMode))"
+                                         ErrorText="Required"
                                          ValueChanged="@(v => OnCgAutoNumStartChangedAsync(cg, v))"
                                          Label="Start #"
                                          Placeholder="—"
@@ -1264,20 +1283,19 @@
             <div class="panel-channel-list">
                 @if (_panelItems.Count == 0)
                 {
-                    <div class="panel-empty">No numbered channels mapped yet.</div>
+                    <div class="panel-empty">No channels mapped yet.</div>
                 }
                 else
                 {
-                    @foreach (var item in _panelItems)
-                    {
+                    <Virtualize Items="@_panelItems" Context="item" ItemSize="22">
                         <MudTooltip Text="@(item.IsLive ? "Live — in current output" : "Pending rebuild")" Arrow="true" Placement="Placement.Left">
                             <div class="panel-channel-row panel-channel-link" @onclick="@(() => NavigateToGroupAsync(item))">
                                 <span class="ch-dot @(item.IsLive ? "ch-dot-live" : "ch-dot-pending")"></span>
-                                <span class="ch-num">@item.ChannelNumber</span>
+                                <span class="ch-num">@(item.ChannelNumber?.ToString() ?? "—")</span>
                                 <span class="ch-name">@item.DisplayName</span>
                             </div>
                         </MudTooltip>
-                    }
+                    </Virtualize>
                 }
             </div>
         </div>
@@ -1311,14 +1329,20 @@
 
                     <MudText Typo="Typo.subtitle2" Color="Color.Secondary">@(df.OutputName ?? df.ProviderGroupRawName)</MudText>
 
+                    <GroupStartNumberField Value="@df.AutoNumStart"
+                                           ValueChanged="@(v => OnDrawerStartNumberChangedAsync(v, n => OnAutoNumStartChanged(df, n), m => OnChannelModeChanged(df, m)))"
+                                           Required="@(IsDrawerAuto(df.ChannelMode))"
+                                           Disabled="@dfExcluded"
+                                           HelperText="@GetNumberRangeText(df.AutoNumStart, IsDrawerAuto(df.ChannelMode), x => x.FilterId == df.ProfileGroupFilterId)" />
+                    
                     <MudSelect T="string"
-                               Value="@LineupReviewSemantics.NormalizeGroupMode(df.ChannelMode)"
-                               ValueChanged="@(v => OnChannelModeChanged(df, v))"
+                               Value="@GetDrawerMode(df.ChannelMode)"
+                               ValueChanged="@(v => OnDrawerModeChangedAsync(v, df.AutoNumStart, m => OnChannelModeChanged(df, m)))"
                                Label="Mode"
                                Variant="Variant.Outlined"
                                Dense="true"
                                Disabled="@dfExcluded"
-                               HelperText="@GetModeHelperText(LineupReviewSemantics.NormalizeGroupMode(df.ChannelMode))">
+                               HelperText="@GetModeHelperText(GetDrawerMode(df.ChannelMode))">
                         <MudSelectItem Value="@LineupReviewSemantics.GroupModeManualReview">
                             <MudTooltip Text="You pick which channels appear in the output. Only checked channels are included." Arrow="true" Placement="Placement.Left">
                                 <span>Manual selection</span>
@@ -1435,14 +1459,20 @@
                     <MudText Typo="Typo.subtitle2" Color="Color.Secondary">@_drawerTargetId</MudText>
                     <MudText Typo="Typo.caption" Color="Color.Secondary">Applies to all @pMembers.Count member groups</MudText>
 
+                    <GroupStartNumberField Value="@GetParentAutoNumStart(pParent)"
+                                           ValueChanged="@(v => OnDrawerStartNumberChangedAsync(v, n => OnParentStartNumChangedAsync(pParent, n), m => SetParentChannelModeAsync(pParent, m)))"
+                                           Required="@(IsDrawerAuto(pMode))"
+                                           Disabled="@pMembers.All(IsExcluded)"
+                                           HelperText="@GetNumberRangeText(GetParentAutoNumStart(pParent), IsDrawerAuto(pMode), x => x.OutputName == pParent.OutputName)" />
+                    
                     <MudSelect T="string"
-                               Value="@pMode"
-                               ValueChanged="@(v => SetParentChannelModeAsync(pParent, v))"
+                               Value="@GetDrawerMode(pMode)"
+                               ValueChanged="@(v => OnDrawerModeChangedAsync(v, GetParentAutoNumStart(pParent), m => SetParentChannelModeAsync(pParent, m)))"
                                Label="Mode"
                                Variant="Variant.Outlined"
                                Dense="true"
                                Disabled="@pAllExcluded"
-                               HelperText="@GetModeHelperText(pMode)">
+                               HelperText="@GetModeHelperText(GetDrawerMode(pMode))">
                         <MudSelectItem Value="@LineupReviewSemantics.GroupModeManualReview">
                             <MudTooltip Text="You pick which channels appear in the output. Only checked channels are included." Arrow="true" Placement="Placement.Left">
                                 <span>Manual selection</span>
@@ -1533,14 +1563,20 @@
                     <MudText Typo="Typo.subtitle2" Color="Color.Secondary">@cg.Name</MudText>
                     <MudText Typo="Typo.caption" Color="Color.Secondary">Custom group</MudText>
 
+                    <GroupStartNumberField Value="@cg.AutoNumStart"
+                                           ValueChanged="@(v => OnDrawerStartNumberChangedAsync(v, n => OnCgAutoNumStartChangedAsync(cg, n), m => OnCgModeChangedAsync(cg, m)))"
+                                           Required="@(IsDrawerAuto(cg.ChannelMode))"
+                                           Disabled="@cgEx"
+                                           HelperText="@GetNumberRangeText(cg.AutoNumStart, IsDrawerAuto(cg.ChannelMode), x => x.CustomGroupId == cg.CustomGroupId)" />
+                    
                     <MudSelect T="string"
-                               Value="@LineupReviewSemantics.NormalizeGroupMode(cg.ChannelMode)"
-                               ValueChanged="@(v => OnCgModeChangedAsync(cg, v))"
+                               Value="@GetDrawerMode(cg.ChannelMode)"
+                               ValueChanged="@(v => OnDrawerModeChangedAsync(v, cg.AutoNumStart, m => OnCgModeChangedAsync(cg, m)))"
                                Label="Mode"
                                Variant="Variant.Outlined"
                                Dense="true"
                                Disabled="@cgEx"
-                               HelperText="@GetModeHelperText(LineupReviewSemantics.NormalizeGroupMode(cg.ChannelMode))">
+                               HelperText="@GetModeHelperText(GetDrawerMode(cg.ChannelMode))">
                         <MudSelectItem Value="@LineupReviewSemantics.GroupModeManualReview">
                             <MudTooltip Text="You pick which channels appear in the output. Only checked channels are included." Arrow="true" Placement="Placement.Left">
                                 <span>Manual selection</span>
@@ -1655,7 +1691,6 @@
     private HashSet<string> _parentShowSelectedOnly = [];
     private HashSet<string> _groupShowSelectedOnly = [];
     private Dictionary<string, HashSet<string>> _hiddenParentMembers = [];
-    private Dictionary<string, int> _parentStartNum = [];
     private HashSet<string> _dirtyChannelSelectionFilterIds = [];
     private CancellationTokenSource? _channelSaveDebounceCts;
 
@@ -1731,6 +1766,9 @@
     // Settings drawer state
     // -------------------------------------------------------------------------
     private bool _settingsDrawerOpen;
+    // Set when Auto-update was chosen but not yet saved because the group has no Start #.
+    private bool _autoModePending;
+    private int _panelReloadVersion;
     private string? _drawerTargetId;
     private enum SettingsTargetKind { Standalone, Parent, Custom }
     private SettingsTargetKind _drawerTargetKind;
@@ -1798,6 +1836,10 @@
             LineupReviewSemantics.NormalizeGroupMode(filter.ChannelMode),
             LineupReviewSemantics.GroupModeAutoUpdate,
             StringComparison.OrdinalIgnoreCase);
+
+    private const string AutoModeTooltip =
+        "Auto-update: channels are included without ticking them and are not listed under Mapped. " +
+        "Event channels follow New channel handling. Change the mode in Group settings.";
 
     private static bool IsManualMode(GroupFilterDto filter) => !IsAutoMode(filter);
 
@@ -2194,9 +2236,7 @@
 
     private int GetNextNumberForGroup(GroupFilterDto filter, Dictionary<string, int?> numbers, HashSet<int> used)
     {
-        var baseStart = filter.OutputName is not null && _parentStartNum.TryGetValue(filter.OutputName, out var parentStart)
-            ? parentStart
-            : (filter.AutoNumStart ?? _defaultStartNum);
+        var baseStart = filter.AutoNumStart ?? _defaultStartNum;
         var currentMax = numbers.Values
             .Where(v => v.HasValue)
             .Select(v => v!.Value)
@@ -2224,6 +2264,8 @@
                         _isRefreshing = false;
                         if (evt.Succeeded)
                             _outputDirty = false;
+                        else
+                            Snackbar.Add("Output was not built. See the Logs page for details.", Severity.Error);
                         await LoadCoreAsync(showSpinner: false);
                     });
                 }
@@ -2346,7 +2388,19 @@
 
     private async Task NavigateToGroupAsync(MappedChannelPanelItem item)
     {
-        if (item.OutputName is not null)
+        if (item.CustomGroupId is not null)
+        {
+            var custom = _customGroups.FirstOrDefault(g => g.CustomGroupId == item.CustomGroupId);
+            if (custom is null) return;
+
+            if (_cgExpanded.Add(custom.CustomGroupId))
+                await LoadCgChannelsAsync(custom);
+            StateHasChanged();
+
+            await Task.Delay(50);
+            try { await JS.InvokeVoidAsync("scrollToId", "cg-" + SanitizeDomId(custom.CustomGroupId)); } catch { }
+        }
+        else if (item.OutputName is not null)
         {
             // Virtual parent — force all members visible, expand, show selected only
             var members = _allFilters
@@ -2355,7 +2409,9 @@
             foreach (var m in members)
                 _sessionChangedFilterIds.Add(m.ProfileGroupFilterId);
 
-            _parentShowSelectedOnly.Add(item.OutputName);
+            // Auto-update channels are never ticked, so "selected only" would hide them all.
+            if (members.All(IsManualMode))
+                _parentShowSelectedOnly.Add(item.OutputName);
 
             if (!_expandedParents.Contains(item.OutputName))
             {
@@ -2379,7 +2435,8 @@
         {
             // Standalone group — force visible, expand, show selected only
             _sessionChangedFilterIds.Add(item.FilterId);
-            _groupShowSelectedOnly.Add(item.FilterId);
+            if (_allFilters.Any(f => f.ProfileGroupFilterId == item.FilterId && IsManualMode(f)))
+                _groupShowSelectedOnly.Add(item.FilterId);
 
             if (!_expandedGroups.Contains(item.FilterId))
             {
@@ -2399,7 +2456,23 @@
         }
     }
 
-    private void MarkOutputDirty() => _outputDirty = true;
+    private void MarkOutputDirty()
+    {
+        _outputDirty = true;
+        _ = ReloadPanelSoonAsync();
+    }
+
+    // Coalesces bursts of saves, such as one per member of a combined group.
+    private async Task ReloadPanelSoonAsync()
+    {
+        var version = ++_panelReloadVersion;
+        try { await Task.Delay(300, _cts.Token); }
+        catch (OperationCanceledException) { return; }
+        if (version != _panelReloadVersion) return;
+
+        await LoadPanelAsync();
+        StateHasChanged();
+    }
 
     private async Task OnBeforeInternalNavigationAsync(LocationChangingContext context)
     {
@@ -3054,16 +3127,16 @@
     private async Task SetParentTrackingPolicyAsync(VirtualParent parent, string policy)
         => await Task.WhenAll(parent.Members.Select(m => OnTrackingPolicyChanged(m, policy)));
 
-    private int GetParentStartNum(string outputName) =>
-        _parentStartNum.GetValueOrDefault(outputName, _defaultStartNum);
+    private static int? GetParentAutoNumStart(VirtualParent parent) =>
+        parent.Members.Select(m => m.AutoNumStart).FirstOrDefault(n => n.HasValue);
 
-    private void OnParentStartNumChanged(string outputName, int? value)
+    private int GetParentStartNum(VirtualParent parent) =>
+        GetParentAutoNumStart(parent) ?? _defaultStartNum;
+
+    private async Task OnParentStartNumChangedAsync(VirtualParent parent, int? value)
     {
-        if (value.HasValue)
-            _parentStartNum[outputName] = value.Value;
-        else
-            _parentStartNum.Remove(outputName);
-        StateHasChanged();
+        foreach (var member in parent.Members)
+            await OnAutoNumStartChanged(member, value);
     }
 
     private List<ParentChannelEntry> GetAllParentChannels(VirtualParent parent)
@@ -3254,7 +3327,7 @@
 
         var visibleFilterIds = visibleEntries.Select(e => e.Filter.ProfileGroupFilterId).Distinct().ToList();
         var used = GetAssignedNumbers(exceptFilterIds: visibleFilterIds);
-        var next = NextUnused(GetParentStartNum(parent.OutputName), used);
+        var next = NextUnused(GetParentStartNum(parent), used);
 
         foreach (var grp in visibleEntries.GroupBy(e => e.Filter.ProfileGroupFilterId))
         {
@@ -3293,7 +3366,7 @@
 
         var filterIds = includedMembers.Select(m => m.ProfileGroupFilterId).ToList();
         var used      = GetAssignedNumbers(exceptFilterIds: filterIds);
-        int next      = NextUnused(GetParentStartNum(parent.OutputName), used);
+        int next      = NextUnused(GetParentStartNum(parent), used);
 
         foreach (var member in includedMembers)
         {
@@ -4034,6 +4107,7 @@
                 _customGroups[gIdx] = _customGroups[gIdx] with { SelectedChannelCount = included };
             }
             MarkOutputDirty();
+            await LoadPanelAsync();
         }
         StateHasChanged();
     }
@@ -4056,6 +4130,7 @@
                 };
             }
             MarkOutputDirty();
+            await LoadPanelAsync();
         }
         StateHasChanged();
     }
@@ -4207,6 +4282,54 @@
     // Settings drawer
     // -------------------------------------------------------------------------
 
+    private static bool IsAutoModeValue(string? mode) =>
+        LineupReviewSemantics.NormalizeGroupMode(mode) == LineupReviewSemantics.GroupModeAutoUpdate;
+
+    private string GetDrawerMode(string? savedMode) =>
+        _autoModePending ? LineupReviewSemantics.GroupModeAutoUpdate : LineupReviewSemantics.NormalizeGroupMode(savedMode);
+
+    private bool IsDrawerAuto(string? savedMode) => IsAutoModeValue(GetDrawerMode(savedMode));
+
+    private async Task OnDrawerModeChangedAsync(string mode, int? startNumber, Func<string, Task> saveMode)
+    {
+        _autoModePending = IsAutoModeValue(mode) && startNumber is null;
+        if (!_autoModePending)
+            await saveMode(mode);
+    }
+
+    private async Task OnDrawerStartNumberChangedAsync(int? value, Func<int?, Task> saveStartNumber, Func<string, Task> saveMode)
+    {
+        await saveStartNumber(value);
+        if (value is not null && _autoModePending)
+        {
+            _autoModePending = false;
+            await saveMode(LineupReviewSemantics.GroupModeAutoUpdate);
+        }
+    }
+
+    private void WarnIfAutoModePending()
+    {
+        if (_autoModePending)
+            Snackbar.Add("Mode was not changed: Auto-update needs a Start #.", Severity.Warning);
+        _autoModePending = false;
+    }
+
+    private string GetNumberRangeText(int? startNumber, bool isAuto, Func<MappedChannelPanelItem, bool> isOwnChannel)
+    {
+        if (startNumber is not { } start)
+            return "The first channel number for this group.";
+        if (!isAuto)
+            return $"Channels you tick are numbered from {start}.";
+
+        var numbers = _panelItems.Where(x => isOwnChannel(x) && x.ChannelNumber is not null)
+            .Select(x => x.ChannelNumber!.Value)
+            .ToList();
+
+        return numbers.Count == 0
+            ? $"Channels are numbered from {start}."
+            : $"{numbers.Count:N0} channels, numbered {numbers.Min()}–{numbers.Max()}. See Mapped for each one.";
+    }
+
     private void OpenSettingsDrawer(string targetId, SettingsTargetKind kind)
     {
         if (_settingsDrawerOpen && _drawerTargetId == targetId && _drawerTargetKind == kind)
@@ -4214,6 +4337,7 @@
             CloseSettingsDrawer();
             return;
         }
+        WarnIfAutoModePending();
         _drawerTargetId = targetId;
         _drawerTargetKind = kind;
         _settingsDrawerOpen = true;
@@ -4222,6 +4346,7 @@
 
     private void CloseSettingsDrawer()
     {
+        WarnIfAutoModePending();
         _settingsDrawerOpen = false;
         _drawerTargetId = null;
         StateHasChanged();

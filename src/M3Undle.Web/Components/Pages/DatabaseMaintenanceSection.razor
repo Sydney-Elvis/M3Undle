@@ -15,7 +15,7 @@
     </MudButton>
     <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
                StartIcon="@Icons.Material.Filled.Compress"
-               Disabled="@(_stats is null || IsRunning)"
+               Disabled="@(_stats is null || IsRunning || !_stats.HasReclaimableSpace)"
                OnClick="CompactAsync">
         @(IsRunning ? "Compacting…" : "Compact database")
     </MudButton>
@@ -46,6 +46,12 @@ else if (_stats is not null)
                 refreshes, backups and restores are paused until it finishes.
             </MudText>
         </MudAlert>
+    }
+    else if (!_stats.HasReclaimableSpace)
+    {
+        <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-3">
+            There is no meaningful unused space, so there is nothing to compact.
+        </MudText>
     }
     else if (_stats.ShouldSuggestCompaction)
     {

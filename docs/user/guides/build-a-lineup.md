@@ -53,6 +53,10 @@ Channels queued for review land on the **Review Queue** page (Channels → Revie
 
 Use **Map Channels** from the profile page, or open **View Channels** and then select **Map Channels**. Choose the channels that should enter the lineup. A group's **Start #** provides the starting number for its output range.
 
+**Auto-update** needs a **Start #**, set on the group row or in Group Settings.
+
+The **Mapped** panel previews the live lineup and channel numbers the next build will publish. A green dot is already in the output; the others are pending until you build. Groups in Auto-update mode are marked **auto**.
+
 The **View Channels** table is the published result, not the full provider catalog. It shows:
 
 - channel number
