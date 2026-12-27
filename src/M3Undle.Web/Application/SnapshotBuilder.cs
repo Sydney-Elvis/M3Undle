@@ -695,24 +695,25 @@ public sealed class SnapshotBuilder(
                 CancellationToken.None);
     }
 
-    private async Task<(bool Succeeded, string? ErrorSummary, string? ChangeClass)> BuildSnapshotFromDbAsync(
-        Provider provider,
+    internal sealed record LiveBuildInputs(
+        List<ChannelBuildData> Channels,
+        Dictionary<string, GroupFilterConfig> IncludedGroups,
+        Dictionary<string, Dictionary<string, ChannelOverride>> Overrides);
+
+    /// <summary>
+    /// Everything <see cref="BuildChannelIndex"/> needs for the live lineup. The build and the mapping
+    /// page's preview both use it, so the preview cannot disagree with what gets published.
+    /// </summary>
+    internal static async Task<LiveBuildInputs> LoadLiveBuildInputsAsync(
+        ApplicationDbContext db,
+        string providerId,
         string profileId,
-        string xmltvContent,
-        IReadOnlyList<ParsedProviderChannel> providerChannels,
         CancellationToken cancellationToken)
     {
-        // Load the current active snapshot for this profile so we can classify the change
-        var prevSnapshot = await db.Snapshots
-            .AsNoTracking()
-            .Where(s => s.ProfileId == profileId && s.Status == "active")
-            .OrderByDescending(s => s.CreatedUtc)
-            .FirstOrDefaultAsync(cancellationToken);
-
         // Load live channels from DB (VOD/series are not persisted — sourced from in-memory providerChannels)
         var dbChannels = await db.ProviderChannels
             .AsNoTracking()
-            .Where(x => x.ProviderId == provider.ProviderId && x.Active && x.ContentType == "live")
+            .Where(x => x.ProviderId == providerId && x.Active && x.ContentType == "live")
             .ToListAsync(cancellationToken);
 
         var channels = dbChannels.Select(ch => new ChannelBuildData(
@@ -733,26 +734,12 @@ public sealed class SnapshotBuilder(
             ch.EventLeague,
             ch.EventParticipantsJson)).ToList();
 
-        // Append VOD/series from in-memory provider channels (not persisted to DB)
-        if (provider.IncludeVod || provider.IncludeSeries)
-        {
-            foreach (var ch in providerChannels)
-            {
-                if (string.IsNullOrWhiteSpace(ch.StreamUrl)) continue;
-                var contentType = LiveClassifier.ClassifyContent(ch.StreamUrl);
-                if (contentType == "vod" && provider.IncludeVod)
-                    channels.Add(new ChannelBuildData(string.Empty, ch.ProviderChannelKey, ch.DisplayName, ch.StreamUrl, "vod", ch.GroupTitle, ch.TvgId, ch.TvgName, ch.LogoUrl));
-                else if (contentType == "series" && provider.IncludeSeries)
-                    channels.Add(new ChannelBuildData(string.Empty, ch.ProviderChannelKey, ch.DisplayName, ch.StreamUrl, "series", ch.GroupTitle, ch.TvgId, ch.TvgName, ch.LogoUrl));
-            }
-        }
-
         // Load group filter config for this profile/provider
         var groupFilters = await db.ProfileGroupFilters
             .AsNoTracking()
             .Include(x => x.ProviderGroup)
             .Where(x => x.ProfileId == profileId
-                        && x.ProviderGroup.ProviderId == provider.ProviderId
+                        && x.ProviderGroup.ProviderId == providerId
                         && (x.ProviderGroup.ContentType == "live" || x.ProviderGroup.ContentType == "mixed"))
             .ToListAsync(cancellationToken);
 
@@ -895,6 +882,40 @@ public sealed class SnapshotBuilder(
 
         foreach (var (cgId, overrideMap) in customGroupOverrides)
             channelOverridesByFilterId[cgId] = overrideMap;
+
+        return new LiveBuildInputs(channels, includedGroups, channelOverridesByFilterId);
+    }
+
+    private async Task<(bool Succeeded, string? ErrorSummary, string? ChangeClass)> BuildSnapshotFromDbAsync(
+        Provider provider,
+        string profileId,
+        string xmltvContent,
+        IReadOnlyList<ParsedProviderChannel> providerChannels,
+        CancellationToken cancellationToken)
+    {
+        // Load the current active snapshot for this profile so we can classify the change
+        var prevSnapshot = await db.Snapshots
+            .AsNoTracking()
+            .Where(s => s.ProfileId == profileId && s.Status == "active")
+            .OrderByDescending(s => s.CreatedUtc)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var (channels, includedGroups, channelOverridesByFilterId) =
+            await LoadLiveBuildInputsAsync(db, provider.ProviderId, profileId, cancellationToken);
+
+        // Append VOD/series from in-memory provider channels (not persisted to DB)
+        if (provider.IncludeVod || provider.IncludeSeries)
+        {
+            foreach (var ch in providerChannels)
+            {
+                if (string.IsNullOrWhiteSpace(ch.StreamUrl)) continue;
+                var contentType = LiveClassifier.ClassifyContent(ch.StreamUrl);
+                if (contentType == "vod" && provider.IncludeVod)
+                    channels.Add(new ChannelBuildData(string.Empty, ch.ProviderChannelKey, ch.DisplayName, ch.StreamUrl, "vod", ch.GroupTitle, ch.TvgId, ch.TvgName, ch.LogoUrl));
+                else if (contentType == "series" && provider.IncludeSeries)
+                    channels.Add(new ChannelBuildData(string.Empty, ch.ProviderChannelKey, ch.DisplayName, ch.StreamUrl, "series", ch.GroupTitle, ch.TvgId, ch.TvgName, ch.LogoUrl));
+            }
+        }
 
         var channelIndex = BuildChannelIndex(
             channels,

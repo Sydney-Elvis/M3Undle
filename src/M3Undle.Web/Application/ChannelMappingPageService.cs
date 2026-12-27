@@ -446,6 +446,10 @@ public sealed class ChannelMappingPageService(
         };
     }
 
+    /// <summary>
+    /// The live lineup the next build would publish, with its channel numbers. A channel is
+    /// <see cref="MappedChannelPanelItem.IsLive"/> when the current output already has it that way.
+    /// </summary>
     public async Task<List<MappedChannelPanelItem>> GetMappedChannelsPanelAsync(
         string profileId,
         CancellationToken cancellationToken)
@@ -453,85 +457,20 @@ public sealed class ChannelMappingPageService(
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
 
-        var snapshot = await db.Snapshots
+        var channelIndexPath = await db.Snapshots
             .AsNoTracking()
             .Where(x => x.ProfileId == profileId && x.Status == "active")
             .OrderByDescending(x => x.CreatedUtc)
-            .Select(x => new { x.CreatedUtc, x.ChannelIndexPath })
+            .Select(x => x.ChannelIndexPath)
             .FirstOrDefaultAsync(cancellationToken);
 
-        var rows = await db.ProfileGroupChannelFilters
+        var published = channelIndexPath is null
+            ? []
+            : (await PublishedLiveChannelStore.ReadAsync(channelIndexPath, cancellationToken)).ToHashSet();
+
+        var filters = await db.ProfileGroupFilters
             .AsNoTracking()
-            .Where(x => x.ProfileGroupFilter.ProfileId == profileId
-                        && x.ProfileGroupFilter.Decision == LineupReviewSemantics.GroupDecisionInclude
-                        && x.State == LineupReviewSemantics.ChannelStateIncluded
-                        && x.ChannelNumber != null)
-            .Select(x => new
-            {
-                x.ChannelNumber,
-                DisplayName = x.DisplayNameOverride ?? x.ProviderChannel.DisplayName,
-                x.UpdatedUtc,
-                FilterId = x.ProfileGroupFilterId,
-                OutputName = x.ProfileGroupFilter.OutputName,
-            })
-            .OrderBy(x => x.ChannelNumber)
-            .ToListAsync(cancellationToken);
-
-        var cutoff = snapshot?.CreatedUtc;
-        var items = rows.Select(r => new MappedChannelPanelItem
-        {
-            ChannelNumber = r.ChannelNumber,
-            DisplayName = r.DisplayName,
-            IsLive = cutoff.HasValue && r.UpdatedUtc <= cutoff.Value,
-            FilterId = r.FilterId,
-            OutputName = r.OutputName,
-        }).ToList();
-
-        var customRows = await db.ProfileCustomGroupChannels
-            .AsNoTracking()
-            .Where(x => x.CustomGroup.ProfileId == profileId
-                        && x.CustomGroup.Decision == LineupReviewSemantics.GroupDecisionInclude
-                        && x.State == LineupReviewSemantics.ChannelStateIncluded
-                        && x.ChannelNumber != null)
-            .Select(x => new
-            {
-                x.ChannelNumber,
-                DisplayName = x.DisplayNameOverride ?? x.ProviderChannel.DisplayName,
-                x.UpdatedUtc,
-                x.CustomGroupId,
-            })
-            .ToListAsync(cancellationToken);
-
-        items.AddRange(customRows.Select(r => new MappedChannelPanelItem
-        {
-            ChannelNumber = r.ChannelNumber,
-            DisplayName = r.DisplayName,
-            IsLive = cutoff.HasValue && r.UpdatedUtc <= cutoff.Value,
-            CustomGroupId = r.CustomGroupId,
-        }));
-
-        if (snapshot is not null)
-            await AddPublishedChannelsAsync(db, profileId, snapshot.ChannelIndexPath, items, cancellationToken);
-
-        return items.OrderBy(x => x.ChannelNumber ?? int.MaxValue).ThenBy(x => x.DisplayName, StringComparer.Ordinal).ToList();
-    }
-
-    /// <summary>
-    /// Adds published channels that no saved row covers: Auto-update groups have no saved selection,
-    /// and custom group channels can be numbered only at build time.
-    /// </summary>
-    private static async Task AddPublishedChannelsAsync(
-        ApplicationDbContext db,
-        string profileId,
-        string channelIndexPath,
-        List<MappedChannelPanelItem> items,
-        CancellationToken cancellationToken)
-    {
-        var autoFilters = await db.ProfileGroupFilters
-            .AsNoTracking()
-            .Where(x => x.ProfileId == profileId
-                        && x.Decision == LineupReviewSemantics.GroupDecisionInclude
-                        && x.ChannelMode == LineupReviewSemantics.GroupModeAutoUpdate)
+            .Where(x => x.ProfileId == profileId && x.Decision == LineupReviewSemantics.GroupDecisionInclude)
             .Select(x => new { x.ProfileGroupFilterId, x.OutputName, x.ProviderGroup.RawName })
             .ToListAsync(cancellationToken);
 
@@ -543,33 +482,42 @@ public sealed class ChannelMappingPageService(
 
         // Keyed by the group name channels are published under.
         var groups = new Dictionary<string, (string FilterId, string? OutputName, string? CustomGroupId)>(StringComparer.Ordinal);
-        foreach (var filter in autoFilters)
+        foreach (var filter in filters)
             groups.TryAdd(filter.OutputName ?? filter.RawName, (filter.ProfileGroupFilterId, filter.OutputName, null));
         foreach (var custom in customGroups)
             groups.TryAdd(custom.Name, (string.Empty, null, custom.CustomGroupId));
 
-        if (groups.Count == 0)
-            return;
+        var providerIds = await db.ProfileProviders
+            .AsNoTracking()
+            .Where(x => x.ProfileId == profileId && x.Enabled && x.Provider.Enabled)
+            .OrderBy(x => x.Priority)
+            .Select(x => x.ProviderId)
+            .ToListAsync(cancellationToken);
 
-        var savedNumbers = items.Select(x => x.ChannelNumber).ToHashSet();
-
-        foreach (var channel in await PublishedLiveChannelStore.ReadAsync(channelIndexPath, cancellationToken))
+        var items = new List<MappedChannelPanelItem>();
+        foreach (var providerId in providerIds)
         {
-            if (channel.GroupTitle is null || !groups.TryGetValue(channel.GroupTitle, out var group))
-                continue;
-            if (channel.Number is not null && savedNumbers.Contains(channel.Number))
-                continue;
+            var inputs = await SnapshotBuilder.LoadLiveBuildInputsAsync(db, providerId, profileId, cancellationToken);
+            var lineup = SnapshotBuilder.BuildChannelIndex(
+                inputs.Channels, profileId, inputs.IncludedGroups, inputs.Overrides,
+                includeVod: false, includeSeries: false, providerId);
 
-            items.Add(new MappedChannelPanelItem
+            foreach (var entry in lineup)
             {
-                ChannelNumber = channel.Number,
-                DisplayName = channel.DisplayName,
-                IsLive = true,
-                FilterId = group.FilterId,
-                OutputName = group.OutputName,
-                CustomGroupId = group.CustomGroupId,
-            });
+                var group = groups.GetValueOrDefault(entry.GroupTitle ?? string.Empty);
+                items.Add(new MappedChannelPanelItem
+                {
+                    ChannelNumber = entry.TvgChno,
+                    DisplayName = entry.DisplayName,
+                    IsLive = published.Contains(new PublishedLiveChannel(entry.TvgChno, entry.DisplayName, entry.GroupTitle)),
+                    FilterId = group.FilterId ?? string.Empty,
+                    OutputName = group.OutputName,
+                    CustomGroupId = group.CustomGroupId,
+                });
+            }
         }
+
+        return items.OrderBy(x => x.ChannelNumber ?? int.MaxValue).ThenBy(x => x.DisplayName, StringComparer.Ordinal).ToList();
     }
 
     private static string? NormalizeRequestedDecision(string decision)
