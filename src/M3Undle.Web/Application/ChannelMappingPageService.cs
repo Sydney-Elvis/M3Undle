@@ -549,9 +549,23 @@ public sealed class ChannelMappingPageService(
         var stored = (await db.CanonicalChannels
                 .AsNoTracking()
                 .Where(x => x.ProfileId == profileId && x.OriginProviderChannelId != null)
-                .Select(x => new { x.ChannelId, Origin = x.OriginProviderChannelId!, x.GroupName, x.PlacementKey, SourceCount = x.ChannelSources.Count })
+                .Select(x => new { x.ChannelId, Origin = x.OriginProviderChannelId!, x.GroupName, x.PlacementKey })
                 .ToListAsync(cancellationToken))
             .ToLookup(x => x.Origin, StringComparer.Ordinal);
+
+        var sourceRows = await db.ChannelSources
+            .AsNoTracking()
+            .Where(x => x.Channel.ProfileId == profileId)
+            .OrderBy(x => x.Priority)
+            .Select(x => new { x.ChannelId, x.ProviderChannelId })
+            .ToListAsync(cancellationToken);
+        var sourceIds = sourceRows.Select(x => x.ProviderChannelId).Distinct().ToList();
+        var sourceById = await ChannelSourceService
+            .Describe(db, profileId, db.ProviderChannels.Where(x => sourceIds.Contains(x.ProviderChannelId)))
+            .ToDictionaryAsync(x => x.ProviderChannelId, cancellationToken);
+        var sources = sourceRows
+            .Where(x => sourceById.ContainsKey(x.ProviderChannelId))
+            .ToLookup(x => x.ChannelId, x => sourceById[x.ProviderChannelId]);
 
         var items = new List<MappedChannelPanelItem>();
         foreach (var entry in SnapshotBuilder.BuildLineup(inputs, profileId))
@@ -572,7 +586,7 @@ public sealed class ChannelMappingPageService(
             {
                 ChannelId = channel?.ChannelId,
                 ProviderChannelId = entry.ProviderChannelId,
-                BackupCount = Math.Max(0, (channel?.SourceCount ?? 0) - 1),
+                Sources = channel is null ? [] : sources[channel.ChannelId].ToList(),
                 ChannelNumber = entry.TvgChno,
                 DisplayName = entry.DisplayName,
                 IsLive = published.Contains(new PublishedLiveChannel(entry.TvgChno, entry.DisplayName, entry.GroupTitle)),

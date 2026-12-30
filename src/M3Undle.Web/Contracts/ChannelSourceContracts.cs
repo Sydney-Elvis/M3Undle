@@ -26,6 +26,16 @@ public sealed class ChannelSourceDto
     public string ProviderName { get; set; } = string.Empty;
     /// <summary>False while the source is skipped: its provider is disabled or unlinked, or no longer lists it.</summary>
     public bool Available { get; set; }
+
+    /// <summary>Names a position in the ordered sources: "Primary", "1st backup", "2nd backup" and so on.</summary>
+    public static string RankName(int index) => index switch
+    {
+        0 => "Primary",
+        1 => "1st backup",
+        2 => "2nd backup",
+        3 => "3rd backup",
+        _ => $"{index}th backup",
+    };
 }
 
 public sealed class SetChannelSourcesRequest

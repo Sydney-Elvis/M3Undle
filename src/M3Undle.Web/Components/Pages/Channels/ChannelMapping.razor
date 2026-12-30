@@ -384,7 +384,7 @@
                                 <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@(IsExcluded(hitFilter) ? "excluded" : "auto")</MudChip>
                             </MudTooltip>
                         }
-                        <div style="width:130px; flex-shrink:0; text-align:right;">@BackupButton(hitId)</div>
+                        <div style="width:150px; flex-shrink:0; text-align:right;">@BackupInfo(hitId)</div>
                         <div style="width:72px; flex-shrink:0;">
                             @if (hitCanSelect && hitSelected)
                             {
@@ -711,7 +711,7 @@
                                             {
                                                 <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined">gone</MudChip>
                                             }
-                                            @BackupButton(ch.ProviderChannelId)
+                                            @BackupInfo(ch.ProviderChannelId)
                                             @if (!isExcluded && !isAutoMode && isSelected)
                                             {
                                                 <MudNumericField T="int?"
@@ -1057,7 +1057,7 @@
                                         {
                                             <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined">gone</MudChip>
                                         }
-                                        @BackupButton(ch.ProviderChannelId)
+                                        @BackupInfo(ch.ProviderChannelId)
                                         @if (canSelect && isSelected)
                                         {
                                             <MudNumericField T="int?"
@@ -1289,7 +1289,7 @@
                                         </MudText>
                                     </MudTooltip>
                                     <MudText Typo="Typo.caption" Color="Color.Secondary" Style="white-space:nowrap;">@ch.GroupTitle</MudText>
-                                    @BackupButton(ch.ProviderChannelId, cg.CustomGroupId)
+                                    @BackupInfo(ch.ProviderChannelId, cg.CustomGroupId)
                                     @if (chPending)
                                     {
                                         <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined">pending</MudChip>
@@ -1363,7 +1363,18 @@
                 }
                 else
                 {
-                    <Virtualize Items="@_panelItems" Context="item" ItemSize="22">
+                    <Virtualize Items="@_panelRows" Context="row" ItemSize="22">
+                        @{ var item = row.Item; }
+                        @if (row.Rank is int rank)
+                        {
+                            var source = item.Sources[rank];
+                            var sourceText = $"{ChannelSourceDto.RankName(rank)}: {source.DisplayName} ({source.ProviderName})";
+                            <div class="panel-channel-row panel-backup-row" title="@($"{sourceText}{(source.Available ? "" : ", skipped for now")} — click to change")"
+                                 @onclick="@(() => OpenSourcesAsync(item))">
+                                <span class="ch-name">@sourceText</span>
+                            </div>
+                            return;
+                        }
                         <div class="panel-channel-row">
                             <MudTooltip Text="@(item.IsLive ? "Live — in current output" : "Pending rebuild")" Arrow="true" Placement="Placement.Left"
                                         RootClass="panel-channel-row-main">
@@ -1847,6 +1858,10 @@
     private bool _panelOpen = true;
     private int _panelWidth = 280;
     private List<MappedChannelPanelItem> _panelItems = [];
+    // Each channel followed by its backups; Rank is the position in the channel's sources, null for the channel itself.
+    private List<(MappedChannelPanelItem Item, int? Rank)> _panelRows = [];
+    private ILookup<string, (MappedChannelPanelItem Item, int Rank)> _backupUses =
+        Array.Empty<(MappedChannelPanelItem, int)>().ToLookup(_ => string.Empty);
     private ILookup<(string ProviderChannelId, string? CustomGroupId), MappedChannelPanelItem> _panelItemsByChannel =
         Array.Empty<MappedChannelPanelItem>().ToLookup(x => (x.ProviderChannelId, x.CustomGroupId));
     private IJSObjectReference? _panelResizeHandle;
@@ -2497,6 +2512,7 @@
         {
             _panelItems = await ChannelMappingPageService.GetMappedChannelsPanelAsync(_profileId, _cts.Token);
             _panelItemsByChannel = _panelItems.ToLookup(x => (x.ProviderChannelId, x.CustomGroupId));
+            IndexBackups();
         }
         catch (OperationCanceledException) { }
         catch { }
@@ -2529,8 +2545,41 @@
         _ => $"{item.BackupCount} backup sources — click to change",
     };
 
+    private void IndexBackups()
+    {
+        // A channel that still plays from its own provider channel first says so by its number alone.
+        var uses = _panelItems
+            .SelectMany(item => item.Sources.Select((source, rank) => (Item: item, Rank: rank, source.ProviderChannelId)))
+            .Where(x => x.Rank > 0 || x.ProviderChannelId != x.Item.ProviderChannelId)
+            .ToList();
+        _backupUses = uses.ToLookup(x => x.ProviderChannelId, x => (x.Item, x.Rank));
+
+        var ranks = uses.ToLookup(x => x.Item, x => x.Rank);
+        _panelRows = _panelItems
+            .SelectMany(item => ranks[item].Select(rank => (item, (int?)rank)).Prepend((item, null)))
+            .ToList();
+    }
+
+    // The channels this one is a backup for, then the button to give it backups of its own.
+    private RenderFragment BackupInfo(string providerChannelId, string? customGroupId = null)
+        => @<text>
+            @foreach (var (item, rank) in _backupUses[providerChannelId])
+            {
+                var role = ChannelSourceDto.RankName(rank);
+                var available = item.Sources[rank].Available;
+                <MudTooltip Text="@($"{role} for {item.ChannelNumber} {item.DisplayName}{(available ? "" : ", skipped for now")} — click to change")"
+                            Arrow="true" Placement="Placement.Left">
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@(available ? Color.Primary : Color.Warning)"
+                             Style="cursor:pointer;" OnClick="@(() => OpenSourcesAsync(item))">
+                        @(item.ChannelNumber is int number ? $"{number} · {role}" : role)
+                    </MudChip>
+                </MudTooltip>
+            }
+            @BackupButton(providerChannelId, customGroupId)
+        </text>;
+
     // Shown on a channel's own row once it is in the lineup; nothing to add a backup to before that.
-    private RenderFragment? BackupButton(string providerChannelId, string? customGroupId = null)
+    private RenderFragment? BackupButton(string providerChannelId, string? customGroupId)
     {
         if (_panelItemsByChannel[(providerChannelId, customGroupId)].FirstOrDefault() is not { } item)
             return null;
@@ -2574,8 +2623,11 @@
             new DialogOptions { MaxWidth = MaxWidth.Medium, CloseButton = true });
 
         // Backups change nothing else on the page, so nothing is reloaded.
-        if (await dialog.Result is { Canceled: false, Data: int backupCount })
-            item.BackupCount = backupCount;
+        if (await dialog.Result is { Canceled: false, Data: List<ChannelSourceDto> sources })
+        {
+            item.Sources = sources;
+            IndexBackups();
+        }
     }
 
     private async Task NavigateToGroupAsync(MappedChannelPanelItem item)

@@ -510,6 +510,26 @@ public sealed class ChannelMappingPageServiceTests
     }
 
     [TestMethod]
+    public async Task GetMappedChannelsPanelAsync_ChannelWithBackup_ListsItsSourcesInOrder()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        await SeedBasicMappingGraphAsync(fixture);
+        await SeedPreviewAsync(fixture, startNumber: 150);
+        await SelectAsync(fixture, "channel-2", 42);
+        var id = await NewService(fixture).GetOrAddStoredChannelAsync("profile-1", (await GetPanelAsync(fixture)).Single(), CancellationToken.None);
+        var sources = new ChannelSourceService(
+            fixture.Services.GetRequiredService<IServiceScopeFactory>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ChannelSourceService>.Instance);
+        Assert.AreEqual((true, null), await sources.SetAsync("profile-1", id!, ["channel-2", "channel-1"], CancellationToken.None));
+
+        var item = (await GetPanelAsync(fixture)).Single();
+
+        CollectionAssert.AreEqual(new[] { "channel-2", "channel-1" }, item.Sources.Select(x => x.ProviderChannelId).ToList());
+        Assert.AreEqual(1, item.BackupCount);
+        Assert.IsTrue(item.Sources.All(x => x.Available));
+    }
+
+    [TestMethod]
     public async Task GetOrAddStoredChannelAsync_WhileABuildRuns_StoresNothing()
     {
         await using var fixture = await CreateFixtureAsync();

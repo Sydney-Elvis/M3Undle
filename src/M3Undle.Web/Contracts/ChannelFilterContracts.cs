@@ -259,7 +259,9 @@ public sealed class MappedChannelPanelItem
     public string? ChannelId { get; set; }
     /// <summary>The provider channel this entry was mapped from.</summary>
     public string ProviderChannelId { get; set; } = string.Empty;
-    public int BackupCount { get; set; }
+    /// <summary>What the channel plays from, in the order tried; empty when it only has its own provider channel.</summary>
+    public List<ChannelSourceDto> Sources { get; set; } = [];
+    public int BackupCount => Math.Max(0, Sources.Count - 1);
 }
 
 public sealed class WhatsOnThisWeekResponse

@@ -29,7 +29,7 @@
                             var index = i;
                             var source = _sources[i];
                             <tr @key="source.ProviderChannelId">
-                                <td>@(index == 0 ? "Primary" : $"Backup {index}")</td>
+                                <td>@ChannelSourceDto.RankName(index)</td>
                                 <td>
                                     <MudText Typo="Typo.body2">@source.DisplayName</MudText>
                                     <MudText Typo="Typo.caption" Color="Color.Secondary">@source.ProviderName · @(source.GroupName ?? "No group")</MudText>
@@ -162,7 +162,7 @@
                 ProfileId, ChannelId, _sources.Select(x => x.ProviderChannelId).ToList(), CancellationToken.None);
             _error = found ? error : "This channel is no longer published.";
             if (_error is null)
-                MudDialog.Close(DialogResult.Ok(_sources.Count - 1));
+                MudDialog.Close(DialogResult.Ok(_sources));
         }
         catch (Exception ex) { _error = $"Failed to save sources: {ex.Message}"; }
         finally { _saving = false; }

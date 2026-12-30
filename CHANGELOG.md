@@ -25,7 +25,7 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 - **Builds match guide channels only for the channels in the lineup**, not for every channel the provider offers, and matching by similar name is much faster on large guides
 - **Channel search in Channel Mapping lists the matching channels by name**, with the group and provider beside each, instead of opening every group with a match. Words match in any order, and a search without matches now says so
 - **Channel Mapping can be filtered by provider**, and groups can be sorted by name, by provider or with the ones in the lineup first, which is now the default
-- **Backups are added from the channel's own row** in Channel Mapping, also before the channel has been built. Saving them no longer reloads the page's lists
+- **Backups are added from the channel's own row** in Channel Mapping, also before the channel has been built. Saving them no longer reloads the page's lists. A channel used as a backup shows the number it backs up and its place in the order, such as "100 · 1st backup", and the Mapped panel lists each channel's backups under it
 - The Mapped preview and Build Output no longer read every channel a provider offers, only those that can be in the lineup
 - Movies and series without a category are no longer dropped by Build Output; they stay under Movies and Series
 - An unexpectedly empty lineup is no longer published; the last one stays and a system event is raised

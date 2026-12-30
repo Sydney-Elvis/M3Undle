@@ -165,7 +165,7 @@ public sealed class ChannelSourceService(IServiceScopeFactory scopeFactory, ILog
         return (true, null);
     }
 
-    private static IQueryable<ChannelSourceDto> Describe(ApplicationDbContext db, string profileId, IQueryable<ProviderChannel> channels)
+    internal static IQueryable<ChannelSourceDto> Describe(ApplicationDbContext db, string profileId, IQueryable<ProviderChannel> channels)
         => channels.AsNoTracking().Select(x => new ChannelSourceDto
         {
             ProviderChannelId = x.ProviderChannelId,
