@@ -56,6 +56,9 @@ public sealed class SnapshotBuilder(
         string? TrackingKeywords,
         IReadOnlyList<InterestRuleConfig>? InterestRules = null)
     {
+        /// <summary>Place among the profile's groups; it does not affect numbering.</summary>
+        public int? Position { get; init; }
+
         public GroupFilterConfig(
             string ProfileGroupFilterId,
             string OutputName,
@@ -125,7 +128,7 @@ public sealed class SnapshotBuilder(
     }
 
     // Keeps custom group output names from colliding with provider group raw names.
-    private const string CustomGroupKeyPrefix = "\u0002cg\u001f";
+    internal const string CustomGroupKeyPrefix = "\u0002cg\u001f";
 
     private sealed record LineupMetricDeltas(int Added, int Removed, int Renamed, int MappingChanges);
 
@@ -490,6 +493,8 @@ public sealed class SnapshotBuilder(
             stage = "custom-group-sync";
             foreach (var link in activeLinks)
                 await customGroupService.SyncPendingChannelReviewsAsync(link.ProfileId, provider.ProviderId, now, cancellationToken);
+            await SharedGroupMaintenance.SyncLinkedChannelsAsync(db, provider.ProviderId, sharedGroupId: null, now, cancellationToken);
+            await db.SaveChangesAsync(cancellationToken);
             logger.LogInformation("Custom group sync completed in {Elapsed}ms for {Count} profile(s), provider {ProviderId}.", sw.ElapsedMilliseconds, activeLinks.Count, provider.ProviderId);
             sw.Restart();
         }
@@ -816,6 +821,7 @@ public sealed class SnapshotBuilder(
     internal sealed record LiveBuildInputs(
         List<ProviderSelection> Selections,
         List<HeldChannel> Held,
+        List<SharedGroupLineup.Selection> Shared,
         bool AnythingIncluded);
 
     /// <summary>
@@ -881,7 +887,7 @@ public sealed class SnapshotBuilder(
                         LineupReviewSemantics.NormalizeGroupMode(f.ChannelMode),
                         LineupReviewSemantics.NormalizeTrackingPolicy(f.TrackingPolicy),
                         f.TrackingKeywords,
-                        groupRules);
+                        groupRules) { Position = f.Position };
                 },
                 StringComparer.Ordinal);
 
@@ -966,12 +972,15 @@ public sealed class SnapshotBuilder(
 
         var held = await LoadHeldChannelsAsync(db, profileId, contributing, cancellationToken);
 
-        return new LiveBuildInputs(selections, held, anythingIncluded);
+        var shared = await SharedGroupLineup.LoadAsync(db, profileId, contributing, cancellationToken);
+        anythingIncluded |= shared.Any(x => x.Pending.Count > 0);
+
+        return new LiveBuildInputs(selections, held, shared, anythingIncluded);
     }
 
     internal static List<ChannelIndexEntry> BuildLineup(LiveBuildInputs inputs, string profileId)
     {
-        var (selections, held, _) = inputs;
+        var (selections, held, shared, _) = inputs;
 
         // Every pinned number is reserved first, then providers are numbered one at a time, so the
         // first provider's numbers are the ones it would get on its own.
@@ -981,11 +990,62 @@ public sealed class SnapshotBuilder(
             .Concat(held.Select(x => x.Entry.TvgChno))
             .OfType<int>());
 
-        var channelIndex = GroupTogether(selections
+        var entries = selections
             .SelectMany(x => NumberChannels(x.Pending, x.IncludedGroups, profileId, x.ProviderId, numbering))
-            .Concat(held.Select(x => x.Entry)));
+            .Concat(held.Select(x => x.Entry))
+            .ToList();
+        entries.AddRange(NumberSharedGroups(shared, entries, profileId, numbering));
 
-        return channelIndex;
+        return GroupTogether(InGroupOrder(entries, selections, shared));
+    }
+
+    /// <summary>
+    /// Shared groups are numbered after the profile's own mapping, so using one never changes a number the
+    /// profile already had. A channel already listed under the same group name is not listed again.
+    /// </summary>
+    private static List<ChannelIndexEntry> NumberSharedGroups(
+        IReadOnlyList<SharedGroupLineup.Selection> shared,
+        IReadOnlyList<ChannelIndexEntry> own,
+        string profileId,
+        NumberingState numbering)
+    {
+        if (shared.Count == 0)
+            return [];
+
+        var listed = own.Select(x => (x.GroupTitle, x.ProviderChannelId)).ToHashSet();
+        var groups = shared
+            .Select(x => (Group: x, Pending: x.Pending.Where(c => listed.Add((x.Title, c.Channel.ProviderChannelId))).ToList()))
+            .ToList();
+
+        numbering.PlacedPinned.UnionWith(numbering.Assigned);
+        numbering.Assigned.UnionWith(groups.SelectMany(x => x.Pending).Select(x => x.ExplicitNumber).OfType<int>());
+
+        return groups
+            .Select(x => (x.Group, Entries: NumberChannels(
+                x.Pending, new Dictionary<string, GroupFilterConfig> { [x.Group.Title] = x.Group.Config }, profileId, null, numbering)))
+            .ToList()
+            .OrderBy(x => x.Group.Position)
+            .SelectMany(x => x.Entries.OrderBy(e => x.Group.Order.TryGetValue(e.ProviderChannelId, out var place) ? place : int.MaxValue))
+            .ToList();
+    }
+
+    // Groups nobody has placed follow the placed ones, in the order they were numbered.
+    private static IEnumerable<ChannelIndexEntry> InGroupOrder(
+        IReadOnlyList<ChannelIndexEntry> entries,
+        IReadOnlyList<ProviderSelection> selections,
+        IReadOnlyList<SharedGroupLineup.Selection> shared)
+    {
+        var positions = selections
+            .SelectMany(x => x.IncludedGroups.Values)
+            .Where(x => x.Position.HasValue)
+            .Select(x => (Title: x.OutputName, Position: x.Position!.Value))
+            .Concat(shared.Select(x => (x.Title, x.Position)))
+            .GroupBy(x => x.Title, StringComparer.Ordinal)
+            .ToDictionary(x => x.Key, x => x.Min(g => g.Position), StringComparer.Ordinal);
+
+        return positions.Count == 0
+            ? entries
+            : entries.OrderBy(x => positions.TryGetValue(x.GroupTitle ?? string.Empty, out var position) ? position : int.MaxValue);
     }
 
     /// <summary>The order providers appear in a combined lineup.</summary>
@@ -1009,7 +1069,7 @@ public sealed class SnapshotBuilder(
             profileId,
             inputs.Select(x => new LineupProvider(x.Provider.ProviderId, x.Provider.IncludeVod, x.Provider.IncludeSeries, x.CatalogChannels)).ToList(),
             cancellationToken);
-        var (selections, held, anythingIncluded) = lineup;
+        var (selections, held, shared, anythingIncluded) = lineup;
         var channelIndex = BuildLineup(lineup, profileId);
 
         // An empty lineup is published only when it is empty because nothing is included.
@@ -1030,6 +1090,17 @@ public sealed class SnapshotBuilder(
             db, profileId, channelIndex, prevSnapshot?.ChannelIndexPath, inputs.Any(x => x.FromCache), DateTime.UtcNow, cancellationToken);
         await XtreamIdReservations.UpdateAsync(
             db, profileId, channelIndex, prevSnapshot?.ChannelIndexPath, cancellationToken);
+
+        // A shared group's channel that plays from a backup needs that backup's guide, as a held channel does.
+        var standins = shared
+            .SelectMany(x => x.Standins.Select(s => (Placement: PublishedChannelIdentity.CustomGroupPlacement(x.SharedGroupId), Own: s.Key, Source: s.Value)))
+            .ToDictionary(x => (x.Placement, x.Own), x => x.Source);
+        if (standins.Count > 0)
+        {
+            held = [.. held, .. channelIndex
+                .Where(x => x.PlacementKey is not null && standins.ContainsKey((x.PlacementKey, x.ProviderChannelId)))
+                .Select(x => new HeldChannel(x, standins[(x.PlacementKey!, x.ProviderChannelId)]))];
+        }
 
         var xmltvContent = await CompileProfileGuideAsync(profileId, inputs, held, channelIndex, cancellationToken);
 
@@ -1148,7 +1219,7 @@ public sealed class SnapshotBuilder(
         List<PendingChannel> Pending,
         bool HasCandidates);
 
-    private static ChannelBuildData ToBuildData(ProviderChannel ch, string? groupTitle) => new(
+    internal static ChannelBuildData ToBuildData(ProviderChannel ch, string? groupTitle) => new(
         ch.ProviderChannelId,
         ch.ProviderChannelKey,
         ch.DisplayName,
@@ -1185,7 +1256,7 @@ public sealed class SnapshotBuilder(
                 cg.SortOverride,
                 LineupReviewSemantics.NormalizeGroupMode(cg.ChannelMode),
                 LineupReviewSemantics.NormalizeTrackingPolicy(cg.TrackingPolicy),
-                cg.TrackingKeywords);
+                cg.TrackingKeywords) { Position = cg.Position };
 
             var overrideMap = new Dictionary<string, ChannelOverride>(StringComparer.Ordinal);
             var added = new HashSet<string>(StringComparer.Ordinal);
@@ -2165,7 +2236,9 @@ public sealed class SnapshotBuilder(
                 .AsNoTracking()
                 .Where(l => l.ProviderGroup.ProviderId == providerId)
                 .Select(l => l.ProviderGroupId)
-                .Distinct()
+                .Union(db.SharedGroupProviderLinks
+                    .Where(l => l.ProviderGroup.ProviderId == providerId)
+                    .Select(l => l.ProviderGroupId))
                 .ToListAsync(cancellationToken)).ToHashSet(StringComparer.Ordinal);
 
             var groupIdsWithChannels = (await db.ProviderChannels
@@ -2804,7 +2877,15 @@ public sealed class SnapshotBuilder(
             var needed = await db.ChannelSources
                 .Where(x => x.ProviderId == providerId && x.ProviderChannel.ProviderGroupId != null)
                 .Select(x => x.ProviderChannel.ProviderGroupId!)
-                .Distinct()
+                .Union(db.SharedGroupChannels
+                    .Where(x => x.ProviderChannel.ProviderId == providerId && x.ProviderChannel.ProviderGroupId != null)
+                    .Select(x => x.ProviderChannel.ProviderGroupId!))
+                .Union(db.SharedGroupChannelSources
+                    .Where(x => x.ProviderChannel.ProviderId == providerId && x.ProviderChannel.ProviderGroupId != null)
+                    .Select(x => x.ProviderChannel.ProviderGroupId!))
+                .Union(db.SharedGroupProviderLinks
+                    .Where(x => x.ProviderGroup.ProviderId == providerId)
+                    .Select(x => x.ProviderGroupId))
                 .ToListAsync(cancellationToken);
             excluded.ExceptWith(needed);
         }

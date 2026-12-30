@@ -8,6 +8,9 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 
 ### Added
 
+- **Shared groups.** Build a group of channels once, on the new **Shared Groups** page, and use it in any profile. A group has a name for you and a display name for viewers, so two profiles can both show "News" with different channels. It can hold channels from every provider, with their own numbers, names and backups, and can add new channels from linked provider groups. A profile leaves out channels from providers it doesn't use. Changing a group updates only the profiles that use it
+- **Save as shared group**, in a group's settings in Channel Mapping, turns a mapped or custom group into a shared one. The profile's numbers and stream URLs stay the same
+- **Groups can be put in order** by dragging them on the Profile page, and channels by dragging them in a shared group. This is the order Xtream and M3U players show. Channel numbers don't change
 - **Backup sources for live channels.** Use **Add backup** on a channel in Channel Mapping to choose backups from any provider linked to the profile, and put them in order. If the primary does not start, is at its stream limit or is cooling down, the next source plays through the same channel URL. This works for MPEG-TS and HLS playback. A stream that fails after it has started still only reconnects to the same source
 - **Choose a profile's providers on the profile.** The Profile page can add, remove and reorder providers in one save, and New Profile can start with them. It says beforehand whether anything will be downloaded. There is an API endpoint for it too
 - API endpoints to list a profile's published channels and to read, search for and set their sources
@@ -35,6 +38,11 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 
 - A live channel's stream URL is now kept once published, so a provider changing its address, credentials or a channel name, or a backup taking the channel over, no longer changes the URL your clients use. Renaming an output group keeps it too. A provider renaming one of its own groups still creates new channels
 - A change to a published channel's name, logo, group, guide ID or provider address is now published even when no channel was added, removed or renumbered
+
+### Upgrade notes
+
+- Database migrations run automatically on startup. Take a full backup first, so you can restore it if you need to go back
+- The settings-only backup doesn't include shared groups or any other channel mapping. Use a full backup for those
 
 ---
 

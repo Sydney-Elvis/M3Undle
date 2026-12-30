@@ -1,0 +1,69 @@
+@* Asks for the name of a new shared group. Submit returns an error to show, or null when done. *@
+
+<MudDialog Style="min-width:480px">
+    <DialogContent>
+        <MudStack Spacing="3">
+            <MudText Typo="Typo.body2" Color="Color.Secondary">@Description</MudText>
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true">@_error</MudAlert>
+            }
+            <MudTextField @bind-Value="_name" Label="Name" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true"
+                          AutoFocus="true" HelperText="Must be unique. Only you see it." Placeholder="e.g. news1" />
+            @if (AskDisplayName)
+            {
+                <MudTextField @bind-Value="_displayName" Label="Display name" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true"
+                              HelperText="What viewers see. Other groups can use the same one. Empty means the name above." Placeholder="e.g. News" />
+            }
+            @if (OptionLabel is not null)
+            {
+                <MudStack Spacing="0">
+                    <MudCheckBox T="bool" @bind-Value="_option" Label="@OptionLabel" Color="Color.Primary" Dense="true" />
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">@OptionHelp</MudText>
+                </MudStack>
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="@(() => MudDialog.Cancel())" Disabled="_saving">Cancel</MudButton>
+        <MudSpacer />
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_saving || string.IsNullOrWhiteSpace(_name))" OnClick="SubmitAsync">
+            @(_saving ? "Saving..." : ActionLabel)
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    public sealed record Input(string Name, string? DisplayName, bool Option);
+
+    [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<Input, Task<string?>> Submit { get; set; } = default!;
+    [Parameter] public string Description { get; set; } = string.Empty;
+    [Parameter] public string InitialName { get; set; } = string.Empty;
+    [Parameter] public bool AskDisplayName { get; set; }
+    [Parameter] public string? OptionLabel { get; set; }
+    [Parameter] public string? OptionHelp { get; set; }
+    [Parameter] public bool OptionDefault { get; set; }
+    [Parameter] public string ActionLabel { get; set; } = "Create";
+
+    private string _name = string.Empty;
+    private string? _displayName;
+    private bool _option;
+    private bool _saving;
+    private string? _error;
+
+    protected override void OnInitialized() => (_name, _option) = (InitialName, OptionDefault);
+
+    private async Task SubmitAsync()
+    {
+        _saving = true;
+        try
+        {
+            _error = await Submit(new Input(_name, _displayName, _option));
+            if (_error is null)
+                MudDialog.Close();
+        }
+        catch (Exception ex) { _error = $"Failed to save: {ex.Message}"; }
+        finally { _saving = false; }
+    }
+}

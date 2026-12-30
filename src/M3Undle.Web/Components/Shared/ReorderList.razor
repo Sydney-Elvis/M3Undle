@@ -1,0 +1,85 @@
+@typeparam TItem where TItem : class
+
+@* A list the user puts in order, by dragging a row's handle or with its arrows. Rows are only rendered
+   when visible, so it can hold a provider's whole group. *@
+
+<div class="reorder-list" style="@($"max-height:{MaxHeight};")">
+    <Virtualize Items="Items" Context="item" ItemSize="ItemSize">
+        <div @key="item" class="@RowClass(item)"
+             @ondragenter="@(() => _over = _dragged is null ? null : item)"
+             @ondragover:preventDefault="true"
+             @ondrop:preventDefault="true"
+             @ondrop="@(() => DropAsync(item))">
+            <span class="reorder-handle" draggable="@(Disabled ? "false" : "true")" title="Drag to move"
+                  @ondragstart="@(() => _dragged = item)" @ondragend="EndDrag">
+                <MudIcon Icon="@Icons.Material.Filled.DragIndicator" Size="Size.Small" />
+            </span>
+            <div class="reorder-content">@ChildContent(item)</div>
+            <MudTooltip Text="Move up" Arrow="true">
+                <MudIconButton Icon="@Icons.Material.Filled.ArrowUpward" Size="Size.Small" aria-label="Move up"
+                               Disabled="@(Disabled || IsAt(item, 0))" OnClick="@(() => MoveByAsync(item, -1))" />
+            </MudTooltip>
+            <MudTooltip Text="Move down" Arrow="true">
+                <MudIconButton Icon="@Icons.Material.Filled.ArrowDownward" Size="Size.Small" aria-label="Move down"
+                               Disabled="@(Disabled || IsAt(item, Items.Count - 1))" OnClick="@(() => MoveByAsync(item, 1))" />
+            </MudTooltip>
+        </div>
+    </Virtualize>
+</div>
+
+@code {
+    /// <summary>Reordered in place before <see cref="OnReordered"/> is raised.</summary>
+    [Parameter, EditorRequired] public List<TItem> Items { get; set; } = [];
+    [Parameter, EditorRequired] public RenderFragment<TItem> ChildContent { get; set; } = default!;
+    [Parameter] public EventCallback OnReordered { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public float ItemSize { get; set; } = 48;
+    [Parameter] public string MaxHeight { get; set; } = "60vh";
+
+    private TItem? _dragged;
+    private TItem? _over;
+
+    private static bool Same(TItem a, TItem? b) => b is not null && EqualityComparer<TItem>.Default.Equals(a, b);
+
+    private bool IsAt(TItem item, int index) => index >= 0 && index < Items.Count && Same(item, Items[index]);
+
+    // The line shows on the side of the row where the dragged one will land.
+    private string RowClass(TItem item)
+    {
+        if (_dragged is null || !Same(item, _over) || Same(item, _dragged))
+            return Same(item, _dragged) ? "reorder-row reorder-dragged" : "reorder-row";
+
+        return Items.IndexOf(_dragged) < Items.IndexOf(item) ? "reorder-row reorder-below" : "reorder-row reorder-above";
+    }
+
+    private void EndDrag()
+    {
+        _dragged = default;
+        _over = default;
+    }
+
+    private async Task DropAsync(TItem target)
+    {
+        var dragged = _dragged;
+        EndDrag();
+        if (dragged is not null && !Disabled)
+            await MoveAsync(Items.IndexOf(dragged), Items.IndexOf(target));
+    }
+
+    private Task MoveByAsync(TItem item, int offset)
+    {
+        var index = Items.IndexOf(item);
+        return MoveAsync(index, index + offset);
+    }
+
+    private async Task MoveAsync(int from, int to)
+    {
+        if (from < 0 || to < 0 || from == to || to >= Items.Count)
+            return;
+
+        var item = Items[from];
+        Items.RemoveAt(from);
+        Items.Insert(to, item);
+        await OnReordered.InvokeAsync();
+    }
+}

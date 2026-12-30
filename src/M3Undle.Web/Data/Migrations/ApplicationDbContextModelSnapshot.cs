@@ -16,7 +16,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261224104055_AddPublishedChannelIdentity";
+    public override string LastMigrationId => "20261230153201_AddSharedGroups";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1968,6 +1968,10 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("TEXT")
                     .HasColumnName("name");
 
+                b.Property<int?>("Position")
+                    .HasColumnType("INTEGER")
+                    .HasColumnName("position");
+
                 b.Property<string>("ProfileId")
                     .IsRequired()
                     .HasColumnType("TEXT")
@@ -2264,6 +2268,10 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("TEXT")
                     .HasColumnName("output_name");
 
+                b.Property<int?>("Position")
+                    .HasColumnType("INTEGER")
+                    .HasColumnName("position");
+
                 b.Property<string>("ProfileId")
                     .IsRequired()
                     .HasColumnType("TEXT")
@@ -2342,6 +2350,31 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                     .HasDatabaseName("idx_profile_providers_profile");
 
                 b.ToTable("profile_providers");
+            });
+
+        modelBuilder.Entity("M3Undle.Web.Data.Entities.ProfileSharedGroup", b =>
+            {
+                b.Property<string>("ProfileId")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("profile_id");
+
+                b.Property<string>("SharedGroupId")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("shared_group_id");
+
+                b.Property<DateTime>("CreatedUtc")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("created_utc");
+
+                b.Property<int>("Position")
+                    .HasColumnType("INTEGER")
+                    .HasColumnName("position");
+
+                b.HasKey("ProfileId", "SharedGroupId");
+
+                b.HasIndex("SharedGroupId");
+
+                b.ToTable("profile_shared_groups");
             });
 
         modelBuilder.Entity("M3Undle.Web.Data.Entities.Provider", b =>
@@ -2651,6 +2684,160 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("provider_groups");
+            });
+
+        modelBuilder.Entity("M3Undle.Web.Data.Entities.SharedGroup", b =>
+            {
+                b.Property<string>("SharedGroupId")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("shared_group_id");
+
+                b.Property<int?>("AutoNumEnd")
+                    .HasColumnType("INTEGER")
+                    .HasColumnName("auto_num_end");
+
+                b.Property<int?>("AutoNumStart")
+                    .HasColumnType("INTEGER")
+                    .HasColumnName("auto_num_start");
+
+                b.Property<string>("ChannelMode")
+                    .IsRequired()
+                    .HasColumnType("TEXT")
+                    .HasColumnName("channel_mode");
+
+                b.Property<DateTime>("CreatedUtc")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("created_utc");
+
+                b.Property<string>("DisplayName")
+                    .IsRequired()
+                    .HasColumnType("TEXT")
+                    .HasColumnName("display_name");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasColumnType("TEXT")
+                    .HasColumnName("name")
+                    .UseCollation("NOCASE");
+
+                b.Property<string>("TrackingKeywords")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("tracking_keywords");
+
+                b.Property<string>("TrackingPolicy")
+                    .IsRequired()
+                    .HasColumnType("TEXT")
+                    .HasColumnName("tracking_policy");
+
+                b.Property<DateTime>("UpdatedUtc")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("updated_utc");
+
+                b.HasKey("SharedGroupId");
+
+                b.HasIndex("Name")
+                    .IsUnique()
+                    .HasDatabaseName("idx_shared_groups_name_unique");
+
+                b.ToTable("shared_groups");
+            });
+
+        modelBuilder.Entity("M3Undle.Web.Data.Entities.SharedGroupChannel", b =>
+            {
+                b.Property<string>("SharedGroupChannelId")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("shared_group_channel_id");
+
+                b.Property<int?>("ChannelNumber")
+                    .HasColumnType("INTEGER")
+                    .HasColumnName("channel_number");
+
+                b.Property<DateTime>("CreatedUtc")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("created_utc");
+
+                b.Property<string>("DisplayNameOverride")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("display_name_override");
+
+                b.Property<int?>("Position")
+                    .HasColumnType("INTEGER")
+                    .HasColumnName("position");
+
+                b.Property<string>("ProviderChannelId")
+                    .IsRequired()
+                    .HasColumnType("TEXT")
+                    .HasColumnName("provider_channel_id");
+
+                b.Property<string>("SharedGroupId")
+                    .IsRequired()
+                    .HasColumnType("TEXT")
+                    .HasColumnName("shared_group_id");
+
+                b.Property<string>("State")
+                    .IsRequired()
+                    .HasColumnType("TEXT")
+                    .HasColumnName("state");
+
+                b.Property<string>("TvgIdOverride")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("tvg_id_override");
+
+                b.Property<DateTime>("UpdatedUtc")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("updated_utc");
+
+                b.HasKey("SharedGroupChannelId");
+
+                b.HasIndex("ProviderChannelId");
+
+                b.HasIndex("SharedGroupId", "ProviderChannelId")
+                    .IsUnique()
+                    .HasDatabaseName("idx_shared_group_channels_unique");
+
+                b.ToTable("shared_group_channels");
+            });
+
+        modelBuilder.Entity("M3Undle.Web.Data.Entities.SharedGroupChannelSource", b =>
+            {
+                b.Property<string>("SharedGroupChannelId")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("shared_group_channel_id");
+
+                b.Property<string>("ProviderChannelId")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("provider_channel_id");
+
+                b.Property<int>("Priority")
+                    .HasColumnType("INTEGER")
+                    .HasColumnName("priority");
+
+                b.HasKey("SharedGroupChannelId", "ProviderChannelId");
+
+                b.HasIndex("ProviderChannelId");
+
+                b.ToTable("shared_group_channel_sources");
+            });
+
+        modelBuilder.Entity("M3Undle.Web.Data.Entities.SharedGroupProviderLink", b =>
+            {
+                b.Property<string>("SharedGroupId")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("shared_group_id");
+
+                b.Property<string>("ProviderGroupId")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("provider_group_id");
+
+                b.Property<DateTime>("CreatedUtc")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("created_utc");
+
+                b.HasKey("SharedGroupId", "ProviderGroupId");
+
+                b.HasIndex("ProviderGroupId");
+
+                b.ToTable("shared_group_provider_links");
             });
 
         modelBuilder.Entity("M3Undle.Web.Data.Entities.SiteSettings", b =>
@@ -3871,6 +4058,25 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("Provider");
             });
 
+        modelBuilder.Entity("M3Undle.Web.Data.Entities.ProfileSharedGroup", b =>
+            {
+                b.HasOne("M3Undle.Web.Data.Entities.Profile", "Profile")
+                    .WithMany()
+                    .HasForeignKey("ProfileId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("M3Undle.Web.Data.Entities.SharedGroup", "SharedGroup")
+                    .WithMany("Profiles")
+                    .HasForeignKey("SharedGroupId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Profile");
+
+                b.Navigation("SharedGroup");
+            });
+
         modelBuilder.Entity("M3Undle.Web.Data.Entities.ProviderChannel", b =>
             {
                 b.HasOne("M3Undle.Web.Data.Entities.FetchRun", "LastFetchRun")
@@ -3906,6 +4112,63 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                     .IsRequired();
 
                 b.Navigation("Provider");
+            });
+
+        modelBuilder.Entity("M3Undle.Web.Data.Entities.SharedGroupChannel", b =>
+            {
+                b.HasOne("M3Undle.Web.Data.Entities.ProviderChannel", "ProviderChannel")
+                    .WithMany()
+                    .HasForeignKey("ProviderChannelId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("M3Undle.Web.Data.Entities.SharedGroup", "SharedGroup")
+                    .WithMany("Channels")
+                    .HasForeignKey("SharedGroupId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("ProviderChannel");
+
+                b.Navigation("SharedGroup");
+            });
+
+        modelBuilder.Entity("M3Undle.Web.Data.Entities.SharedGroupChannelSource", b =>
+            {
+                b.HasOne("M3Undle.Web.Data.Entities.ProviderChannel", "ProviderChannel")
+                    .WithMany()
+                    .HasForeignKey("ProviderChannelId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("M3Undle.Web.Data.Entities.SharedGroupChannel", "Channel")
+                    .WithMany("Sources")
+                    .HasForeignKey("SharedGroupChannelId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Channel");
+
+                b.Navigation("ProviderChannel");
+            });
+
+        modelBuilder.Entity("M3Undle.Web.Data.Entities.SharedGroupProviderLink", b =>
+            {
+                b.HasOne("M3Undle.Web.Data.Entities.ProviderGroup", "ProviderGroup")
+                    .WithMany()
+                    .HasForeignKey("ProviderGroupId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("M3Undle.Web.Data.Entities.SharedGroup", "SharedGroup")
+                    .WithMany("ProviderLinks")
+                    .HasForeignKey("SharedGroupId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("ProviderGroup");
+
+                b.Navigation("SharedGroup");
             });
 
         modelBuilder.Entity("M3Undle.Web.Data.Entities.Snapshot", b =>
@@ -4137,6 +4400,20 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("ProfileGroupFilters");
 
                 b.Navigation("ProviderChannels");
+            });
+
+        modelBuilder.Entity("M3Undle.Web.Data.Entities.SharedGroup", b =>
+            {
+                b.Navigation("Channels");
+
+                b.Navigation("Profiles");
+
+                b.Navigation("ProviderLinks");
+            });
+
+        modelBuilder.Entity("M3Undle.Web.Data.Entities.SharedGroupChannel", b =>
+            {
+                b.Navigation("Sources");
             });
 #pragma warning restore 612, 618
     }

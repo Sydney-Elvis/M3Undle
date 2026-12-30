@@ -32,6 +32,11 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<ProfileCustomGroup> ProfileCustomGroups => Set<ProfileCustomGroup>();
     public DbSet<ProfileCustomGroupChannel> ProfileCustomGroupChannels => Set<ProfileCustomGroupChannel>();
     public DbSet<ProfileCustomGroupProviderLink> ProfileCustomGroupProviderLinks => Set<ProfileCustomGroupProviderLink>();
+    public DbSet<SharedGroup> SharedGroups => Set<SharedGroup>();
+    public DbSet<SharedGroupChannel> SharedGroupChannels => Set<SharedGroupChannel>();
+    public DbSet<SharedGroupChannelSource> SharedGroupChannelSources => Set<SharedGroupChannelSource>();
+    public DbSet<SharedGroupProviderLink> SharedGroupProviderLinks => Set<SharedGroupProviderLink>();
+    public DbSet<ProfileSharedGroup> ProfileSharedGroups => Set<ProfileSharedGroup>();
     public DbSet<DownstreamIntegration> DownstreamIntegrations => Set<DownstreamIntegration>();
     public DbSet<ProfileEventInterestRule> ProfileEventInterestRules => Set<ProfileEventInterestRule>();
     public DbSet<SystemEvent> SystemEvents => Set<SystemEvent>();

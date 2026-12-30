@@ -68,7 +68,8 @@ public sealed class StreamRequestResolver(ApplicationDbContext db, ILogger<Strea
         // Source order is read on every tune, so a change applies without a rebuild.
         // The HLS routes wrap the same shared sessions, so they need the same sources.
         var (channelId, assigned) = routeMode == StreamRouteMode.SharedLiveSession || context.Request.Path.StartsWithSegments("/hls", StringComparison.OrdinalIgnoreCase)
-            ? await ReadAssignedSourcesAsync(access.Binding.ActiveProfileId, entry.ChannelId, providerChannelId, ct)
+            ? await ReadSharedGroupSourcesAsync(entry, ct)
+                ?? await ReadAssignedSourcesAsync(access.Binding.ActiveProfileId, entry.ChannelId, providerChannelId, ct)
             : (null, []);
         var hasBackups = assigned.Count > 1;
         // Assigned sources also cover a channel whose own provider channel has been deleted.
@@ -125,6 +126,35 @@ public sealed class StreamRequestResolver(ApplicationDbContext db, ILogger<Strea
                 with { Candidates = hasBackups ? descriptors : null },
             _ => StreamResolveResult.SuccessDirect(entry),
         };
+    }
+
+    // A shared group's channel has the group's backups, in every profile. Null when it is not from a shared group.
+    private async Task<(string? ChannelId, List<ProviderChannelLookup> Sources)?> ReadSharedGroupSourcesAsync(
+        ChannelIndexEntry entry,
+        CancellationToken ct)
+    {
+        // The stored channel is newer than the snapshot when a group was just made shared or a provider deleted.
+        var stored = entry.ChannelId is null
+            ? null
+            : await db.CanonicalChannels
+                .AsNoTracking()
+                .Where(x => x.ChannelId == entry.ChannelId)
+                .Select(x => new { x.PlacementKey, x.OriginProviderChannelId })
+                .FirstOrDefaultAsync(ct);
+        var providerChannelId = stored?.OriginProviderChannelId ?? entry.ProviderChannelId;
+
+        if (PublishedChannelIdentity.CustomGroupIdOf(stored?.PlacementKey ?? entry.PlacementKey) is not { } groupId
+            || !await db.SharedGroups.AnyAsync(x => x.SharedGroupId == groupId, ct))
+            return null;
+
+        var sources = await db.SharedGroupChannelSources
+            .AsNoTracking()
+            .Where(x => x.Channel.SharedGroupId == groupId && x.Channel.ProviderChannelId == providerChannelId && x.ProviderChannel.Active)
+            .OrderBy(x => x.Priority)
+            .Select(x => new ProviderChannelLookup(x.ProviderChannel.ProviderId, x.ProviderChannelId, x.ProviderChannel.StreamUrl))
+            .ToListAsync(ct);
+
+        return (entry.ChannelId ?? $"{groupId}:{providerChannelId}", sources);
     }
 
     private async Task<(string? ChannelId, List<ProviderChannelLookup> Sources)> ReadAssignedSourcesAsync(

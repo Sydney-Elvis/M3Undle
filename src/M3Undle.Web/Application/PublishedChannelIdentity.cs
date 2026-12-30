@@ -22,7 +22,7 @@ public static class PublishedChannelIdentity
             ? placementKey[CustomGroupPrefix.Length..]
             : null;
 
-    private const string CustomGroupPrefix = "custom:";
+    internal const string CustomGroupPrefix = "custom:";
 
     /// <summary>
     /// Replaces the derived keys in <paramref name="entries"/> with the published ones and tracks the

@@ -393,6 +393,7 @@ public static class ProviderApiEndpoints
         // Cascade delete all remaining profile-scoped data
         await db.ProfileGroupFilters.Where(x => x.ProfileId == profileId).ExecuteDeleteAsync(cancellationToken);
         await db.ProfileCustomGroups.Where(x => x.ProfileId == profileId).ExecuteDeleteAsync(cancellationToken);
+        await db.ProfileSharedGroups.Where(x => x.ProfileId == profileId).ExecuteDeleteAsync(cancellationToken);
         await db.ProfileEventInterestRules.Where(x => x.ProfileId == profileId).ExecuteDeleteAsync(cancellationToken);
         await db.EpgChannelMaps.Where(x => x.ProfileId == profileId).ExecuteDeleteAsync(cancellationToken);
         await db.EpgChannelMappings.Where(x => x.ProfileId == profileId).ExecuteDeleteAsync(cancellationToken);
@@ -819,6 +820,8 @@ public static class ProviderApiEndpoints
         logger.LogInformation("Provider delete started: {ProviderId} '{Name}'.", providerId, provider.Name);
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        await SharedGroupMaintenance.ReleaseProviderAsync(db, providerId, cancellationToken);
 
         var deletedChannelSources = await db.ChannelSources
             .Where(x => x.ProviderId == providerId)

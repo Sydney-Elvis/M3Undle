@@ -232,7 +232,7 @@ Stable identity controlled by you (profile-scoped).
 - display_name (TEXT)
 - channel_number (INTEGER, nullable) -- last published tvg-chno; numbers are assigned by the mapping rules
 - origin_provider_channel_id (TEXT, nullable) -- provider channel this was first published from; not an FK, so it outlives the provider
-- placement_key (TEXT, nullable) -- `lineup`, or `custom:{custom_group_id}`
+- placement_key (TEXT, nullable) -- `lineup`, or `custom:{custom_group_id}`; a shared group uses its shared_group_id here
 - tvg_id (TEXT, nullable)
 - group_name (TEXT, nullable)
 - logo_url (TEXT, nullable)
@@ -326,6 +326,7 @@ V1 per-group inclusion decisions for a profile. Drives what channels appear in t
 - auto_num_end (INTEGER, nullable) — last channel number before auto-numbering stops
 - track_new_channels (INTEGER, 0/1) — notification preference for pending review noise (notify/mute)
 - sort_override (INTEGER, nullable)
+- position (INTEGER, nullable) -- place among the profile's groups; never affects channel numbers
 - created_utc (TEXT)
 - updated_utc (TEXT)
 
@@ -505,6 +506,7 @@ User-defined output groups not tied to a single provider group.
 - auto_num_end (INTEGER, nullable)
 - track_new_channels (INTEGER, 0/1)
 - sort_override (INTEGER, nullable)
+- position (INTEGER, nullable) -- place among the profile's groups; never affects channel numbers
 - created_utc (TEXT)
 - updated_utc (TEXT)
 
@@ -536,6 +538,42 @@ Linked provider groups that feed channels into a custom group.
 
 Unique:
 - (custom_group_id, provider_group_id)
+
+---
+
+### shared_groups
+Groups built once and used by any number of profiles.
+- shared_group_id (PK, TEXT, uuid) -- a custom group saved as shared keeps its ID, and so its stream keys
+- name (TEXT, NOCASE, unique) -- only shown in M3Undle
+- display_name (TEXT) -- what viewers see; not unique
+- channel_mode, tracking_policy, tracking_keywords, auto_num_start, auto_num_end -- as profile_custom_groups
+- created_utc, updated_utc (TEXT)
+
+### shared_group_channels
+- shared_group_channel_id (PK, TEXT, uuid)
+- shared_group_id (FK shared_groups, CASCADE)
+- provider_channel_id (FK provider_channels, CASCADE) -- moved to the first backup when its provider is deleted
+- state (TEXT) -- 'pending'|'included'|'excluded'
+- position (INTEGER, nullable) -- null sorts after the placed channels, by number and then name
+- channel_number, display_name_override, tvg_id_override (nullable)
+- created_utc, updated_utc (TEXT)
+
+Unique:
+- (shared_group_id, provider_channel_id)
+
+### shared_group_channel_sources
+What a channel plays from, in order, including its own provider channel. No rows means no backups.
+- (shared_group_channel_id, provider_channel_id) (PK, both FK, CASCADE)
+- priority (INTEGER)
+
+### shared_group_provider_links
+- (shared_group_id, provider_group_id) (PK, both FK, CASCADE)
+- created_utc (TEXT)
+
+### profile_shared_groups
+- (profile_id, shared_group_id) (PK, both FK, CASCADE)
+- position (INTEGER) -- place among the profile's groups
+- created_utc (TEXT) -- when two shared groups want one number, the one added first keeps it
 
 ---
 

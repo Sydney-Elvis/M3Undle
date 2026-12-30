@@ -93,6 +93,7 @@ internal sealed class ProfilesPageService(
             await db.ProfileGroupChannelFilters.Where(x => filterIds.Contains(x.ProfileGroupFilterId)).ExecuteDeleteAsync(ct);
         await db.ProfileGroupFilters.Where(x => x.ProfileId == profileId).ExecuteDeleteAsync(ct);
 
+        await db.ProfileSharedGroups.Where(x => x.ProfileId == profileId).ExecuteDeleteAsync(ct);
         await db.Snapshots.Where(x => x.ProfileId == profileId).ExecuteDeleteAsync(ct);
         await db.ProfileProviders.Where(x => x.ProfileId == profileId).ExecuteDeleteAsync(ct);
 

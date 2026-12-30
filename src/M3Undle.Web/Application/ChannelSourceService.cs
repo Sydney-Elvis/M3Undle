@@ -30,7 +30,13 @@ public sealed class ChannelSourceService(IServiceScopeFactory scopeFactory, ILog
                 DisplayName = x.DisplayName,
                 ChannelNumber = x.ChannelNumber,
                 GroupName = x.GroupName,
-                BackupCount = x.ChannelSources.Count > 1 ? x.ChannelSources.Count - 1 : 0,
+                BackupCount = x.ChannelSources.Count > 1
+                    ? x.ChannelSources.Count - 1
+                    : db.SharedGroupChannels
+                        .Where(c => c.ProviderChannelId == x.OriginProviderChannelId
+                                    && x.PlacementKey == PublishedChannelIdentity.CustomGroupPrefix + c.SharedGroupId)
+                        .Select(c => c.Sources.Count > 1 ? c.Sources.Count - 1 : 0)
+                        .FirstOrDefault(),
             })
             .ToListAsync(cancellationToken);
     }
@@ -43,7 +49,7 @@ public sealed class ChannelSourceService(IServiceScopeFactory scopeFactory, ILog
         var channel = await db.CanonicalChannels
             .AsNoTracking()
             .Where(x => x.ProfileId == profileId && x.ChannelId == channelId)
-            .Select(x => new { x.DisplayName, x.OriginProviderChannelId })
+            .Select(x => new { x.DisplayName, x.OriginProviderChannelId, x.PlacementKey })
             .SingleOrDefaultAsync(cancellationToken);
         if (channel is null)
             return null;
@@ -54,6 +60,14 @@ public sealed class ChannelSourceService(IServiceScopeFactory scopeFactory, ILog
             .OrderBy(x => x.Priority)
             .Select(x => x.ProviderChannelId)
             .ToListAsync(cancellationToken);
+        if (ids.Count == 0 && PublishedChannelIdentity.CustomGroupIdOf(channel.PlacementKey) is { } groupId)
+        {
+            ids = await db.SharedGroupChannelSources
+                .Where(x => x.Channel.SharedGroupId == groupId && x.Channel.ProviderChannelId == channel.OriginProviderChannelId)
+                .OrderBy(x => x.Priority)
+                .Select(x => x.ProviderChannelId)
+                .ToListAsync(cancellationToken);
+        }
         // Without rows the channel plays from the provider channel it was built from.
         if (ids.Count == 0 && channel.OriginProviderChannelId is { } origin)
             ids.Add(origin);
@@ -108,12 +122,11 @@ public sealed class ChannelSourceService(IServiceScopeFactory scopeFactory, ILog
         if (channel is null)
             return (false, null);
 
-        if (providerChannelIds.Count == 0)
-            return (true, "A channel needs at least one source.");
-        if (providerChannelIds.Count > MaxSources)
-            return (true, $"A channel can have at most {MaxSources} sources.");
-        if (providerChannelIds.Distinct(StringComparer.Ordinal).Count() != providerChannelIds.Count)
-            return (true, "The same source is listed twice.");
+        if (PublishedChannelIdentity.CustomGroupIdOf(channel.PlacementKey) is { } groupId
+            && await db.SharedGroups.AnyAsync(x => x.SharedGroupId == groupId, cancellationToken))
+            return (true, "This channel comes from a shared group. Change its backups in the group.");
+        if (CheckList(providerChannelIds) is { } error)
+            return (true, error);
 
         // Sources already in use may be unavailable right now; keeping them is the point of assigning them.
         var kept = channel.ChannelSources.ToDictionary(x => x.ProviderChannelId, StringComparer.Ordinal);
@@ -164,6 +177,12 @@ public sealed class ChannelSourceService(IServiceScopeFactory scopeFactory, ILog
         logger.LogInformation("Channel {ChannelId} now has {SourceCount} source(s).", channelId, providerChannelIds.Count);
         return (true, null);
     }
+
+    internal static string? CheckList(IReadOnlyList<string> providerChannelIds) =>
+        providerChannelIds.Count == 0 ? "A channel needs at least one source."
+        : providerChannelIds.Count > MaxSources ? $"A channel can have at most {MaxSources} sources."
+        : providerChannelIds.Distinct(StringComparer.Ordinal).Count() != providerChannelIds.Count ? "The same source is listed twice."
+        : null;
 
     internal static IQueryable<ChannelSourceDto> Describe(ApplicationDbContext db, string profileId, IQueryable<ProviderChannel> channels)
         => channels.AsNoTracking().Select(x => new ChannelSourceDto

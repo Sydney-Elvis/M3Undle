@@ -5,6 +5,8 @@
 @using System.Text.RegularExpressions
 @inject ChannelMappingPageService ChannelMappingPageService
 @inject CustomGroupPageService CustomGroupService
+@inject SharedGroupService SharedGroups
+@inject NavigationManager Nav
 @inject ProfilesPageService ProfilesService
 @inject AppEventBus EventBus
 @inject IRefreshTrigger RefreshTrigger
@@ -1753,6 +1755,16 @@
                     }
                 }
             }
+
+            @if (GetShareableGroup() is { } shareable)
+            {
+                <MudDivider />
+                <MudText Typo="Typo.caption" Color="Color.Secondary">Use this group in other profiles without mapping it again.</MudText>
+                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Workspaces" Disabled="@(_isRefreshing || HasUnsavedSelections)"
+                           OnClick="@(() => SaveAsSharedAsync(shareable))">
+                    Save as shared group
+                </MudButton>
+            }
         </MudStack>
     </MudPaper>
 }
@@ -2598,6 +2610,11 @@
     private async Task OpenSourcesAsync(MappedChannelPanelItem item)
     {
         if (_profileId is null) return;
+        if (item.IsShared)
+        {
+            Nav.NavigateTo($"groups?group={item.CustomGroupId}");
+            return;
+        }
 
         try { item.ChannelId = await ChannelMappingPageService.GetOrAddStoredChannelAsync(_profileId, item, _cts.Token); }
         catch (OperationCanceledException) { return; }
@@ -2632,6 +2649,12 @@
 
     private async Task NavigateToGroupAsync(MappedChannelPanelItem item)
     {
+        if (item.IsShared)
+        {
+            Nav.NavigateTo($"groups?group={item.CustomGroupId}");
+            return;
+        }
+
         // The group may be hidden by a search or a provider filter.
         if (IsChannelSearch)
             await OnGlobalChannelFilterChanged(string.Empty);
@@ -4544,6 +4567,57 @@
         return numbers.Count == 0
             ? $"Channels are numbered from {start}."
             : $"{numbers.Count:N0} channels, numbered {numbers.Min()}–{numbers.Max()}. See Mapped for each one.";
+    }
+
+    private bool HasUnsavedSelections => _dirtyChannelSelectionFilterIds.Count > 0;
+
+    // The group in the drawer, when it is in the lineup.
+    private SaveAsSharedGroupRequest? GetShareableGroup() => _drawerTargetKind switch
+    {
+        SettingsTargetKind.Custom when _customGroups.FirstOrDefault(x => x.CustomGroupId == _drawerTargetId) is { } custom && !IsCgExcluded(custom)
+            => new SaveAsSharedGroupRequest { CustomGroupId = custom.CustomGroupId, GroupName = custom.Name },
+        SettingsTargetKind.Parent when _allFilters.Any(x => x.OutputName == _drawerTargetId && !IsExcluded(x))
+            => new SaveAsSharedGroupRequest { GroupName = _drawerTargetId },
+        SettingsTargetKind.Standalone when _allFilters.FirstOrDefault(x => x.ProfileGroupFilterId == _drawerTargetId) is { } filter && !IsExcluded(filter)
+            => new SaveAsSharedGroupRequest { GroupName = filter.OutputName ?? filter.ProviderGroupRawName },
+        _ => null,
+    };
+
+    private async Task SaveAsSharedAsync(SaveAsSharedGroupRequest group)
+    {
+        if (_profileId is not { } profileId) return;
+
+        var replaced = false;
+        var dialog = await DialogService.ShowAsync<SharedGroupNameDialog>(
+            "Save as Shared Group",
+            new DialogParameters<SharedGroupNameDialog>
+            {
+                { x => x.Description, $"Viewers keep seeing \"{group.GroupName}\". The channels, numbers, names and backups are copied." },
+                { x => x.InitialName, group.GroupName ?? string.Empty },
+                { x => x.ActionLabel, "Save" },
+                { x => x.OptionLabel, "Use it in this profile instead of the original" },
+                { x => x.OptionHelp, "Recommended. Numbers and stream URLs stay the same. "
+                    + (group.CustomGroupId is null ? "The original is set to excluded here." : "The custom group is removed.") },
+                { x => x.OptionDefault, true },
+                { x => x.Submit, async input =>
+                    {
+                        group.Name = input.Name;
+                        group.Replace = input.Option;
+                        var (_, error) = await SharedGroups.SaveAsSharedAsync(profileId, group, _cts.Token);
+                        replaced = error is null && input.Option;
+                        if (error is null)
+                            Snackbar.Add($"Saved as shared group \"{input.Name.Trim()}\".", Severity.Success);
+                        return error;
+                    } },
+            },
+            new DialogOptions { CloseButton = true });
+        await dialog.Result;
+
+        if (replaced)
+        {
+            CloseSettingsDrawer();
+            await LoadAsync();
+        }
     }
 
     private void OpenSettingsDrawer(string targetId, SettingsTargetKind kind)

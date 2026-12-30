@@ -2,6 +2,7 @@
 @using M3Undle.Web.Application
 @using M3Undle.Web.Contracts
 @inject ProfilesPageService ProfilesService
+@inject SharedGroupService SharedGroups
 @inject IRefreshScheduleService RefreshSchedule
 @inject NavigationManager Nav
 @inject IDialogService DialogService
@@ -333,6 +334,87 @@ else
             </MudPaper>
         </MudItem>
 
+        <!-- Groups -->
+        <MudItem xs="12" md="6">
+            <MudPaper Class="pa-4" Elevation="1">
+                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-1">
+                    <MudText Typo="Typo.h6">Groups</MudText>
+                    <MudButton Variant="Variant.Text" EndIcon="@Icons.Material.Filled.ArrowForward" Href="groups" Size="Size.Small">
+                        Shared Groups
+                    </MudButton>
+                </MudStack>
+
+                @if (_groupsError is not null)
+                {
+                    <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true">@_groupsError</MudAlert>
+                }
+                else if (_groups is null)
+                {
+                    <MudProgressLinear Indeterminate="true" />
+                }
+                else
+                {
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                        The live groups in this lineup. Drag to change the order viewers see. Moving a group never changes channel numbers.
+                    </MudText>
+                    @if (_groups.Groups.Count == 0)
+                    {
+                        <MudText Typo="Typo.body2" Class="mt-2">No groups with channels yet.</MudText>
+                    }
+                    <ReorderList TItem="ProfileGroupDto" Items="_groups.Groups" Disabled="_savingGroups" MaxHeight="420px">
+                        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                            <div style="flex:1; min-width:0;">
+                                <MudText Typo="Typo.body2">@context.DisplayName</MudText>
+                                <MudText Typo="Typo.caption" Color="Color.Secondary">@context.ChannelCount channel@(context.ChannelCount == 1 ? "" : "s")</MudText>
+                            </div>
+                            @if (context.SharedGroupId is { } sharedId)
+                            {
+                                <MudTooltip Text="Shared group. Click to edit it" Arrow="true">
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Style="cursor:pointer;"
+                                             Href="@($"groups?group={sharedId}")">@SharedGroup(sharedId)?.Name</MudChip>
+                                </MudTooltip>
+                                <MudTooltip Text="Remove from this profile" Arrow="true">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" Color="Color.Error" aria-label="Remove from this profile"
+                                                   Disabled="_savingGroups" OnClick="@(() => _groups.Groups.Remove(context))" />
+                                </MudTooltip>
+                            }
+                        </MudStack>
+                    </ReorderList>
+
+                    var unused = _groups.SharedGroups.Where(x => _groups.Groups.All(g => g.SharedGroupId != x.SharedGroupId)).ToList();
+                    @if (unused.Count > 0)
+                    {
+                        <MudMenu Label="Add shared group" StartIcon="@Icons.Material.Filled.Add" Variant="Variant.Text" Color="Color.Primary"
+                                 Size="Size.Small" Disabled="_savingGroups" Class="mt-2">
+                            @foreach (var choice in unused)
+                            {
+                                <MudMenuItem OnClick="@(() => AddGroup(choice))">@choice.Name@(choice.DisplayName == choice.Name ? "" : $" (shown as {choice.DisplayName})")</MudMenuItem>
+                            }
+                        </MudMenu>
+                    }
+                    @if (!_groups.Groups.SequenceEqual(_savedGroups))
+                    {
+                        var warnings = DescribeGroupWarnings();
+                        @if (warnings.Count > 0)
+                        {
+                            <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mt-3">
+                                @foreach (var warning in warnings)
+                                {
+                                    <div>@warning</div>
+                                }
+                            </MudAlert>
+                        }
+                        <MudStack Row="true" Justify="Justify.FlexEnd" Class="mt-2">
+                            <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_savingGroups" OnClick="LoadGroupsAsync">Cancel</MudButton>
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="_savingGroups" OnClick="SaveGroupsAsync">
+                                @(_savingGroups ? "Saving..." : "Save Groups")
+                            </MudButton>
+                        </MudStack>
+                    }
+                }
+            </MudPaper>
+        </MudItem>
+
         <!-- Refresh Schedule -->
         <MudItem xs="12" md="6">
             <MudPaper Class="pa-4" Elevation="1">
@@ -508,6 +590,10 @@ else
     private List<ProviderChoice> _providerChoices = [];
     private List<ProfileProviderInfoDto> _savedProviders = [];
     private bool _savingProviders;
+    private ProfileGroupsDto? _groups;
+    private List<ProfileGroupDto> _savedGroups = [];
+    private bool _savingGroups;
+    private string? _groupsError;
     private bool _profileScheduleOverride;
     private string _profileScheduleKind = "6h";
     private bool _profileStartupCatchup = true;
@@ -603,6 +689,7 @@ else
 
             Snackbar.Add(updating ? "Providers saved. The lineup is being updated." : "Providers saved. Build output to publish the change.", Severity.Success);
             await ReloadDetailAsync();
+            await LoadGroupsAsync();
         }
         catch (Exception ex)
         {
@@ -612,6 +699,65 @@ else
         {
             _savingProviders = false;
         }
+    }
+
+    private SharedGroupChoiceDto? SharedGroup(string id) => _groups?.SharedGroups.FirstOrDefault(x => x.SharedGroupId == id);
+
+    private void AddGroup(SharedGroupChoiceDto choice) => _groups!.Groups.Add(
+        _savedGroups.FirstOrDefault(x => x.SharedGroupId == choice.SharedGroupId)
+        ?? new ProfileGroupDto(choice.DisplayName, choice.SharedGroupId) { ChannelCount = choice.ChannelCount });
+
+    private List<string> DescribeGroupWarnings()
+    {
+        // Numbers go to the groups that were already here, then to the new ones in order.
+        var used = _groups!.Groups.Select(x => x.SharedGroupId).OfType<string>().ToList();
+        var joined = _groups.UsedSince;
+        var result = used
+            .Select(SharedGroup)
+            .OfType<SharedGroupChoiceDto>()
+            .Where(x => x.LeftOutCount > 0 && _savedGroups.All(g => g.SharedGroupId != x.SharedGroupId))
+            .Select(x => $"{x.LeftOutCount} channel{(x.LeftOutCount == 1 ? "" : "s")} of {x.Name} will be left out, because this profile doesn't use their provider.")
+            .ToList();
+
+        var clashes = SharedGroupService.FindNumberClashes(_groups, [.. joined.Where(used.Contains), .. used.Except(joined)]);
+        if (clashes.Count > 0)
+        {
+            result.Add("These numbers are set twice. The first channel keeps the number and the other gets a high one:");
+            result.AddRange(clashes.Take(8));
+            if (clashes.Count > 8)
+                result.Add($"and {clashes.Count - 8} more");
+        }
+
+        return result;
+    }
+
+    private async Task LoadGroupsAsync()
+    {
+        try
+        {
+            _groupsError = null;
+            _groups = await SharedGroups.GetProfileGroupsAsync(ProfileId, CancellationToken.None);
+            _savedGroups = [.. _groups.Groups];
+        }
+        catch (Exception ex) { _groupsError = $"Failed to load groups: {ex.Message}"; }
+    }
+
+    private async Task SaveGroupsAsync()
+    {
+        _savingGroups = true;
+        try
+        {
+            if (await SharedGroups.SetProfileGroupsAsync(ProfileId, _groups!.Groups, CancellationToken.None) is { } error)
+            {
+                Snackbar.Add(error, Severity.Error);
+                return;
+            }
+
+            Snackbar.Add("Groups saved. The lineup is being updated.", Severity.Success);
+            await LoadGroupsAsync();
+        }
+        catch (Exception ex) { Snackbar.Add($"Failed to save groups: {ex.Message}", Severity.Error); }
+        finally { _savingGroups = false; }
     }
 
     private async Task ConfirmDeleteAsync()
@@ -655,6 +801,13 @@ else
         finally
         {
             _isLoading = false;
+        }
+
+        // Works out the whole lineup, so the rest of the page does not wait for it.
+        if (_detail is not null)
+        {
+            StateHasChanged();
+            await LoadGroupsAsync();
         }
     }
 

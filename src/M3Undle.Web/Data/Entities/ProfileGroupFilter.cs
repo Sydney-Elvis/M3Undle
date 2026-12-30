@@ -15,6 +15,8 @@ public sealed class ProfileGroupFilter
     public int? AutoNumEnd { get; set; }
     public bool TrackNewChannels { get; set; } // notify (true) | mute (false)
     public int? SortOverride { get; set; }
+    /// <summary>Place among the profile's groups. Unlike the sort override it never affects channel numbers.</summary>
+    public int? Position { get; set; }
     public DateTime CreatedUtc { get; set; }
     public DateTime UpdatedUtc { get; set; }
 

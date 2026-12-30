@@ -663,7 +663,7 @@ else
             }
             else if (updated == false)
             {
-                Snackbar.Add("Channel not found — it may have been removed already.", Severity.Warning);
+                Snackbar.Add("This channel can't be edited here. It may come from a shared or custom group, or have been removed.", Severity.Warning);
             }
             else
             {
@@ -707,7 +707,7 @@ else
             }
             else if (removed == false)
             {
-                Snackbar.Add("Channel not found — it may have been removed already.", Severity.Warning);
+                Snackbar.Add("This channel can't be edited here. It may come from a shared or custom group, or have been removed.", Severity.Warning);
                 await ReloadGridAsync();
             }
             else

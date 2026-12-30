@@ -65,7 +65,10 @@ public sealed class HdHomeRunLineupService
 
         foreach (var channel in lineup.Channels
             .Where(c => c.ContentType == "live")
-            .OrderBy(c => c.TvgChno ?? int.MaxValue))
+            .OrderBy(c => c.TvgChno ?? int.MaxValue)
+            // Channels without a number are given one by their place here, which moving a group must not change.
+            .ThenBy(c => lineup.HasChosenOrder ? c.GroupTitle : null, StringComparer.Ordinal)
+            .ThenBy(c => lineup.HasChosenOrder ? c.DisplayName : null, StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
 

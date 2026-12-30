@@ -567,6 +567,17 @@ public sealed class ChannelMappingPageService(
             .Where(x => sourceById.ContainsKey(x.ProviderChannelId))
             .ToLookup(x => x.ChannelId, x => sourceById[x.ProviderChannelId]);
 
+        var sharedIds = inputs.Shared.Select(x => x.SharedGroupId).ToHashSet(StringComparer.Ordinal);
+        var sharedRows = db.SharedGroupChannelSources.AsNoTracking().Where(x => sharedIds.Contains(x.Channel.SharedGroupId));
+        var sharedSourceById = await ChannelSourceService
+            .Describe(db, profileId, db.ProviderChannels.Where(x => sharedRows.Any(s => s.ProviderChannelId == x.ProviderChannelId)))
+            .ToDictionaryAsync(x => x.ProviderChannelId, cancellationToken);
+        var sharedSources = (await sharedRows
+                .OrderBy(x => x.Priority)
+                .Select(x => new { x.Channel.SharedGroupId, Origin = x.Channel.ProviderChannelId, x.ProviderChannelId })
+                .ToListAsync(cancellationToken))
+            .ToLookup(x => (x.SharedGroupId, x.Origin), x => sharedSourceById[x.ProviderChannelId]);
+
         var items = new List<MappedChannelPanelItem>();
         foreach (var entry in SnapshotBuilder.BuildLineup(inputs, profileId))
         {
@@ -582,11 +593,14 @@ public sealed class ChannelMappingPageService(
             var channel = stored[entry.ProviderChannelId].FirstOrDefault(x => x.PlacementKey == entry.PlacementKey)
                 ?? stored[entry.ProviderChannelId].FirstOrDefault(x => x.GroupName == entry.GroupTitle);
 
+            var isShared = customGroupId is not null && sharedIds.Contains(customGroupId);
             items.Add(new MappedChannelPanelItem
             {
                 ChannelId = channel?.ChannelId,
                 ProviderChannelId = entry.ProviderChannelId,
-                Sources = channel is null ? [] : sources[channel.ChannelId].ToList(),
+                Sources = isShared ? sharedSources[(customGroupId!, entry.ProviderChannelId)].ToList()
+                    : channel is null ? [] : sources[channel.ChannelId].ToList(),
+                IsShared = isShared,
                 ChannelNumber = entry.TvgChno,
                 DisplayName = entry.DisplayName,
                 IsLive = published.Contains(new PublishedLiveChannel(entry.TvgChno, entry.DisplayName, entry.GroupTitle)),

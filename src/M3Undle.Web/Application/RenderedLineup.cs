@@ -22,7 +22,14 @@ public sealed record RenderedLineup(
     DateTime SnapshotCreatedUtc,
     string ChannelIndexPath,
     string? XmltvPath,
-    IReadOnlyList<RenderedLineupChannel> Channels);
+    IReadOnlyList<RenderedLineupChannel> Channels)
+{
+    /// <summary>
+    /// Whether the user put this profile's groups in order. <see cref="Channels"/> then already has the
+    /// order to show; otherwise a playlist is sorted by channel number.
+    /// </summary>
+    public bool HasChosenOrder { get; init; }
+}
 
 public interface ILineupRenderer
 {
@@ -72,12 +79,17 @@ public sealed class ActiveSnapshotLineupRenderer(ApplicationDbContext db) : ILin
                 UrlName: entry.UrlName));
         }
 
+        var hasChosenOrder =
+            await db.ProfileSharedGroups.AnyAsync(x => x.ProfileId == snapshot.ProfileId, cancellationToken)
+            || await db.ProfileGroupFilters.AnyAsync(x => x.ProfileId == snapshot.ProfileId && x.Position != null, cancellationToken)
+            || await db.ProfileCustomGroups.AnyAsync(x => x.ProfileId == snapshot.ProfileId && x.Position != null, cancellationToken);
+
         return new RenderedLineup(
             SnapshotId: snapshot.SnapshotId,
             ProfileId: snapshot.ProfileId,
             SnapshotCreatedUtc: snapshot.CreatedUtc,
             ChannelIndexPath: snapshot.ChannelIndexPath,
             XmltvPath: snapshot.XmltvPath,
-            Channels: channels);
+            Channels: channels) { HasChosenOrder = hasChosenOrder };
     }
 }

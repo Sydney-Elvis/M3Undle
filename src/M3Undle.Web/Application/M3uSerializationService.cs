@@ -41,7 +41,7 @@ public sealed class M3uSerializer : IM3USerializer
         }
         sb.Append('\n');
 
-        foreach (var channel in lineup.Channels.OrderBy(c => c.TvgChno ?? int.MaxValue))
+        foreach (var channel in lineup.Channels.OrderBy(c => lineup.HasChosenOrder ? 0 : c.TvgChno ?? int.MaxValue))
         {
             sb.Append(BuildExtInf(channel));
             sb.Append('\n');

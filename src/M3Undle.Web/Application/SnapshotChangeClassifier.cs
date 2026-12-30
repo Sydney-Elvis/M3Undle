@@ -143,28 +143,25 @@ public static class SnapshotChangeClassifier
         if (!File.Exists(prevChannelIndexPath) || !File.Exists(newChannelIndexPath))
             return false;
 
-        var (previous, previousCount) = await ReadPublishedEntriesAsync(prevChannelIndexPath, ct);
-        var (current, currentCount) = await ReadPublishedEntriesAsync(newChannelIndexPath, ct);
-
-        return previousCount != currentCount || !previous.SetEquals(current);
+        // Clients list groups and channels in this order, so a new order is a change too.
+        return !(await ReadPublishedEntriesAsync(prevChannelIndexPath, ct))
+            .SequenceEqual(await ReadPublishedEntriesAsync(newChannelIndexPath, ct));
     }
 
     // Only what a client or playback can see. Internal fields added to the index must not count,
     // or the first build after an upgrade would report a change.
-    private static async Task<(HashSet<ChannelIndexEntry> Entries, int Count)> ReadPublishedEntriesAsync(
+    private static async Task<List<ChannelIndexEntry>> ReadPublishedEntriesAsync(
         string channelIndexPath,
         CancellationToken ct)
     {
-        var entries = new HashSet<ChannelIndexEntry>();
-        var count = 0;
+        var entries = new List<ChannelIndexEntry>();
 
         await foreach (var entry in ChannelIndexStore.StreamAllAsync(channelIndexPath, ct))
         {
             entries.Add(entry with { ProviderChannelId = string.Empty, ProviderId = null, ChannelId = null, PlacementKey = null });
-            count++;
         }
 
-        return (entries, count);
+        return entries;
     }
 
     private static async Task<byte[]> HashFileAsync(string path, CancellationToken ct)

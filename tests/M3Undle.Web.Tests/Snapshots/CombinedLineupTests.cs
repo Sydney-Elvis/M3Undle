@@ -11,11 +11,11 @@ namespace M3Undle.Web.Tests.Snapshots;
 [TestClass]
 public sealed class CombinedLineupTests
 {
-    private static string Live(string group, string name, string host, int id) =>
+    internal static string Live(string group, string name, string host, int id) =>
         $"#EXTINF:-1 tvg-id=\"{name}.example\" group-title=\"{group}\",{name}\nhttp://{host}.example.invalid/live/alice/s3cret/{id}.ts\n";
 
-    private static readonly string PrimaryPlaylist = "#EXTM3U\n" + Live("Sports", "Alpha", "a", 1) + Live("Sports", "Charlie", "a", 2);
-    private static readonly string BackupPlaylist = "#EXTM3U\n" + Live("Sports", "Bravo", "b", 1);
+    internal static readonly string PrimaryPlaylist = "#EXTM3U\n" + Live("Sports", "Alpha", "a", 1) + Live("Sports", "Charlie", "a", 2);
+    internal static readonly string BackupPlaylist = "#EXTM3U\n" + Live("Sports", "Bravo", "b", 1);
 
     [TestMethod]
     public async Task BindingASecondProvider_PublishesBoth_WithoutMovingTheFirst()
@@ -393,7 +393,7 @@ public sealed class CombinedLineupTests
             StringAssert.StartsWith(combined, "<?xml version=\"1.0\" encoding=\"utf-8\"?><tv ");
     }
 
-    private sealed class TwoProviders(Fixtures.TestFixture fixture, string directory) : IAsyncDisposable
+    internal sealed class TwoProviders(Fixtures.TestFixture fixture, string directory) : IAsyncDisposable
     {
         public Fixtures.TestFixture Fixture { get; } = fixture;
 
@@ -494,18 +494,18 @@ public sealed class CombinedLineupTests
             await db.SaveChangesAsync();
         }
 
-        public async Task<List<ChannelIndexEntry>> BuildAsync(string guide = "")
+        public async Task<List<ChannelIndexEntry>> BuildAsync(string guide = "", string profileId = "profile-1")
         {
             await using (var db = Fixture.CreateDbContext())
                 await Fixtures.CreateBuilder(db, HttpStatusCode.OK, guide, directory).BuildOnlyAsync(CancellationToken.None);
 
-            return await ReadLineupAsync();
+            return await ReadLineupAsync(profileId);
         }
 
-        public async Task<List<ChannelIndexEntry>> ReadLineupAsync()
+        public async Task<List<ChannelIndexEntry>> ReadLineupAsync(string profileId = "profile-1")
         {
             await using var db = Fixture.CreateDbContext();
-            var path = (await db.Snapshots.SingleAsync(x => x.Status == "active")).ChannelIndexPath;
+            var path = (await db.Snapshots.SingleAsync(x => x.Status == "active" && x.ProfileId == profileId)).ChannelIndexPath;
             var entries = new List<ChannelIndexEntry>();
             await foreach (var entry in ChannelIndexStore.StreamAllAsync(path, CancellationToken.None))
                 entries.Add(entry);

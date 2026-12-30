@@ -456,6 +456,8 @@ public sealed class ProviderPageService(
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
+        await SharedGroupMaintenance.ReleaseProviderAsync(db, providerId, cancellationToken);
+
         var deletedChannelSources = await db.ChannelSources
             .Where(x => x.ProviderId == providerId)
             .ExecuteDeleteAsync(cancellationToken);

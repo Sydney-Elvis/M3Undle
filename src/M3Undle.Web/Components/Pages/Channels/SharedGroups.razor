@@ -1,0 +1,565 @@
+@page "/groups"
+@using M3Undle.Web.Application
+@using M3Undle.Web.Contracts
+@implements IAsyncDisposable
+@inject SharedGroupService Groups
+@inject ProfilesPageService ProfilesService
+@inject NavigationManager Nav
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+
+<PageTitle>M3Undle — Shared Groups</PageTitle>
+
+<MudPaper Class="pa-4 mb-4" Elevation="1">
+    <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+        <MudStack Spacing="0">
+            <MudText Typo="Typo.h5">Shared Groups</MudText>
+            <MudText Typo="Typo.body2" Color="Color.Secondary">Build a group of channels once and use it in any profile.</MudText>
+        </MudStack>
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Filled.Add" OnClick="CreateAsync">
+            New Group
+        </MudButton>
+    </MudStack>
+</MudPaper>
+
+@if (_loadError is not null)
+{
+    <MudAlert Severity="Severity.Error" Variant="Variant.Outlined">@_loadError</MudAlert>
+}
+else if (_loading)
+{
+    <MudProgressCircular Indeterminate="true" />
+}
+else if (_groups.Count == 0)
+{
+    <MudAlert Severity="Severity.Info" Variant="Variant.Outlined">
+        No shared groups yet. Create one here, or open a group's settings in <MudLink Href="channels/mapping">Channel Mapping</MudLink>
+        and choose <b>Save as shared group</b>.
+    </MudAlert>
+}
+else
+{
+    <MudGrid Spacing="3">
+        <MudItem xs="12" md="4" lg="3">
+            <MudPaper Elevation="1">
+                <MudList T="string" SelectedValue="@_selected?.SharedGroupId" SelectedValueChanged="SelectAsync" Color="Color.Primary">
+                    @foreach (var group in _groups)
+                    {
+                        <MudListItem @key="group.SharedGroupId" T="string" Value="@group.SharedGroupId">
+                            <MudText Typo="Typo.body1">@group.Name</MudText>
+                            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                @(group.DisplayName == group.Name ? "" : $"shown as {group.DisplayName} · ")@Count(group.ChannelCount, "channel") · @(group.Profiles.Count == 0 ? "not used" : Count(group.Profiles.Count, "profile"))
+                            </MudText>
+                        </MudListItem>
+                    }
+                </MudList>
+            </MudPaper>
+        </MudItem>
+
+        <MudItem xs="12" md="8" lg="9">
+            @if (_selected is null || _form is null)
+            {
+                <MudText Color="Color.Secondary">Choose a group.</MudText>
+            }
+            else
+            {
+                <MudPaper Class="pa-4 mb-3" Elevation="1">
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Wrap="Wrap.Wrap" Class="mb-3">
+                        <MudText Typo="Typo.h6">@_selected.Name</MudText>
+                        <MudSpacer />
+                        @if (_changed.Contains(_selected.SharedGroupId) && _selected.Profiles.Count > 0)
+                        {
+                            <MudTooltip Text="Rebuild the lineups of the profiles that use this group. It also happens by itself when you leave this page." Arrow="true">
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" OnClick="PublishAsync">Update Lineups</MudButton>
+                            </MudTooltip>
+                        }
+                        <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.ContentCopy" OnClick="CopyAsync">Copy</MudButton>
+                        <MudButton Variant="Variant.Outlined" Size="Size.Small" Color="Color.Error" StartIcon="@Icons.Material.Filled.Delete" OnClick="DeleteAsync">Delete</MudButton>
+                    </MudStack>
+
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Wrap="Wrap.Wrap" Class="mb-4">
+                        @if (_selected.Profiles.Count == 0)
+                        {
+                            <MudText Typo="Typo.body2" Color="Color.Secondary">Not used yet. Add it under Groups on a <MudLink Href="profiles">profile's page</MudLink>.</MudText>
+                        }
+                        else
+                        {
+                            <MudText Typo="Typo.body2" Color="Color.Secondary">Used by</MudText>
+                            @foreach (var use in _selected.Profiles)
+                            {
+                                <MudTooltip Text="@(use.LeftOutCount == 0 ? "Open this profile" : $"{Count(use.LeftOutCount, "channel")} left out, because this profile doesn't use their provider. Click to open the profile.")" Arrow="true">
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Style="cursor:pointer;"
+                                             Color="@(use.LeftOutCount == 0 ? Color.Primary : Color.Warning)" Href="@($"profiles/{use.ProfileId}")">
+                                        @use.ProfileName@(use.LeftOutCount == 0 ? "" : $" · {use.LeftOutCount} left out")
+                                    </MudChip>
+                                </MudTooltip>
+                            }
+                        }
+                    </MudStack>
+
+                    <MudGrid Spacing="2">
+                        <MudItem xs="12" sm="6" lg="4">
+                            <MudTextField @bind-Value="_form.Name" Label="Name" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" HelperText="Only you see it" />
+                        </MudItem>
+                        <MudItem xs="12" sm="6" lg="4">
+                            <MudTextField @bind-Value="_form.DisplayName" Label="Display name" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" HelperText="What viewers see" />
+                        </MudItem>
+                        <MudItem xs="6" sm="3" lg="2">
+                            <MudNumericField T="int?" @bind-Value="_form.AutoNumStart" Label="First number" Variant="Variant.Outlined" Margin="Margin.Dense" Min="1"
+                                             HideSpinButtons="true" Immediate="true" Clearable="true" HelperText="For channels without one" />
+                        </MudItem>
+                        <MudItem xs="6" sm="3" lg="2">
+                            <MudNumericField T="int?" @bind-Value="_form.AutoNumEnd" Label="Last number" Variant="Variant.Outlined" Margin="Margin.Dense" Min="1"
+                                             HideSpinButtons="true" Immediate="true" Clearable="true" HelperText="Optional" />
+                        </MudItem>
+                    </MudGrid>
+
+                    <MudText Typo="Typo.subtitle2" Class="mt-3">Linked provider groups</MudText>
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">New channels in a linked group are offered here, or added by themselves.</MudText>
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Wrap="Wrap.Wrap" Class="mt-1">
+                        @foreach (var link in _links)
+                        {
+                            <MudTooltip @key="link.ProviderGroupId" Text="@($"{Count(link.ChannelCount, "channel")} at {link.ProviderName}. Use the cross to unlink.")" Arrow="true">
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" OnClose="@(() => UnlinkAsync(link))">@link.Name · @link.ProviderName</MudChip>
+                            </MudTooltip>
+                        }
+                        <MudAutocomplete @key="_links.Count" T="SharedGroupLinkDto" Label="Link a provider group" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                         SearchFunc="SearchLinksAsync" ToStringFunc="@(x => x is null ? "" : $"{x.Name} · {x.ProviderName}")"
+                                         ValueChanged="LinkAsync" ResetValueOnEmptyText="true" DebounceInterval="300" MaxItems="50" Style="min-width:260px;" />
+                    </MudStack>
+                    @if (_links.Count > 0)
+                    {
+                        <MudGrid Spacing="2" Class="mt-1">
+                            <MudItem xs="12" sm="6">
+                                <MudSelect T="string" @bind-Value="_form.ChannelMode" Label="New channels" Variant="Variant.Outlined" Margin="Margin.Dense">
+                                    <MudSelectItem Value="@LineupReviewSemantics.GroupModeManualReview">Let me choose</MudSelectItem>
+                                    <MudSelectItem Value="@LineupReviewSemantics.GroupModeAutoUpdate">Add automatically</MudSelectItem>
+                                </MudSelect>
+                            </MudItem>
+                            @if (_form.ChannelMode == LineupReviewSemantics.GroupModeAutoUpdate)
+                            {
+                                <MudItem xs="12" sm="6">
+                                    <MudSelect T="string" @bind-Value="_form.TrackingPolicy" Label="New event channels" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                               HelperText="Channels that only carry a single match or show">
+                                        <MudSelectItem Value="@LineupReviewSemantics.TrackingPolicyReview">Let me choose</MudSelectItem>
+                                        <MudSelectItem Value="@LineupReviewSemantics.TrackingPolicyAutoAddAll">Add all</MudSelectItem>
+                                        <MudSelectItem Value="@LineupReviewSemantics.TrackingPolicyAutoAddPopulated">Add the ones with an event</MudSelectItem>
+                                        <MudSelectItem Value="@LineupReviewSemantics.TrackingPolicyAutoAddMatching">Add the ones matching my terms</MudSelectItem>
+                                    </MudSelect>
+                                </MudItem>
+                                @if (_form.TrackingPolicy == LineupReviewSemantics.TrackingPolicyAutoAddMatching)
+                                {
+                                    <MudItem xs="12">
+                                        <MudTextField @bind-Value="_form.TrackingKeywords" Label="Match terms" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true"
+                                                      Placeholder="teams, leagues or fighters, separated by commas" />
+                                    </MudItem>
+                                }
+                            }
+                        </MudGrid>
+                    }
+
+                    @if (IsFormChanged)
+                    {
+                        <MudStack Row="true" Justify="Justify.FlexEnd" Class="mt-3">
+                            <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_saving" OnClick="ResetForm">Cancel</MudButton>
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" OnClick="SaveSettingsAsync"
+                                       Disabled="@(_saving || string.IsNullOrWhiteSpace(_form.Name))">
+                                Save Settings
+                            </MudButton>
+                        </MudStack>
+                    }
+                </MudPaper>
+
+                <MudPaper Class="pa-4" Elevation="1">
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2">
+                        <MudText Typo="Typo.h6">Channels</MudText>
+                        <MudText Typo="Typo.body2" Color="Color.Secondary">@_channels.Count</MudText>
+                        <MudSpacer />
+                        <MudTooltip Text="Go back to sorting by number, then name. Numbers stay the same." Arrow="true">
+                            <MudButton Variant="Variant.Text" Size="Size.Small" StartIcon="@Icons.Material.Filled.Sort" Disabled="@(_saving || _channels.Count < 2)" OnClick="ResetOrderAsync">
+                                Sort by Number
+                            </MudButton>
+                        </MudTooltip>
+                    </MudStack>
+
+                    <MudStack Row="true" Spacing="2" Wrap="Wrap.Wrap">
+                        <MudTextField T="string" Label="Find channels to add" Value="_search" ValueChanged="SearchAsync" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                      Clearable="true" Immediate="true" DebounceInterval="300" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
+                                      Style="flex:1; min-width:220px;" />
+                        @if (_providers.Count > 1)
+                        {
+                            <MudSelect T="string" Value="_searchProvider" ValueChanged="@(v => { _searchProvider = v; return SearchAsync(_search); })" Label="Provider"
+                                       Variant="Variant.Outlined" Margin="Margin.Dense" Style="min-width:180px;">
+                                <MudSelectItem T="string" Value="@string.Empty">All providers</MudSelectItem>
+                                @foreach (var provider in _providers)
+                                {
+                                    <MudSelectItem T="string" Value="@provider.ProviderId">@provider.Name</MudSelectItem>
+                                }
+                            </MudSelect>
+                        }
+                    </MudStack>
+                    @if (_search.Trim().Length >= 2)
+                    {
+                        <div style="max-height:280px; overflow-y:auto;" class="mt-1 mb-2">
+                            @if (_matches.Count == 0)
+                            {
+                                <MudText Typo="Typo.body2" Color="Color.Secondary">No channels match.</MudText>
+                            }
+                            @foreach (var match in _matches)
+                            {
+                                var added = _channels.Any(x => x.ProviderChannelId == match.ProviderChannelId);
+                                <div @key="match.ProviderChannelId" class="group-row">
+                                    <div class="group-row-name">
+                                        <MudText Typo="Typo.body2">@match.DisplayName</MudText>
+                                        <MudText Typo="Typo.caption" Color="Color.Secondary">@match.ProviderName · @(match.GroupName ?? "No group")</MudText>
+                                    </div>
+                                    <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Primary" Disabled="@(added || _saving)" OnClick="@(() => AddAsync([match.ProviderChannelId]))">
+                                        @(added ? "Added" : "Add")
+                                    </MudButton>
+                                </div>
+                            }
+                        </div>
+                    }
+
+                    @if (_pending.Count > 0)
+                    {
+                        <MudExpansionPanels Elevation="0" Outlined="true" Class="my-2">
+                            <MudExpansionPanel Text="@($"{Count(_pending.Count, "channel")} offered by the linked groups")">
+                                <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Primary" Disabled="_saving"
+                                           OnClick="@(() => AddAsync(_pending.Select(x => x.ProviderChannelId).ToList()))">Add all</MudButton>
+                                <div style="max-height:280px; overflow-y:auto;">
+                                    <Virtualize Items="_pending" Context="channel" ItemSize="44">
+                                        <div @key="channel.SharedGroupChannelId" class="group-row">
+                                            <div class="group-row-name">
+                                                <MudText Typo="Typo.body2">@channel.DisplayName</MudText>
+                                                <MudText Typo="Typo.caption" Color="Color.Secondary">@channel.ProviderName · @(channel.GroupName ?? "No group")</MudText>
+                                            </div>
+                                            <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_saving" OnClick="@(() => RemoveAsync(channel))">Dismiss</MudButton>
+                                            <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Primary" Disabled="_saving" OnClick="@(() => AddAsync([channel.ProviderChannelId]))">Add</MudButton>
+                                        </div>
+                                    </Virtualize>
+                                </div>
+                            </MudExpansionPanel>
+                        </MudExpansionPanels>
+                    }
+
+                    @if (_channels.Count == 0)
+                    {
+                        <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mt-2">No channels yet. Search above to add some.</MudText>
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">Drag to change the order viewers see. Moving a channel never changes its number.</MudText>
+                        <ReorderList TItem="SharedGroupChannelDto" Items="_channels" OnReordered="SaveOrderAsync" Disabled="_saving" ItemSize="52">
+                            <div class="group-row" style="box-shadow:none;">
+                                <div class="group-row-number">
+                                <MudNumericField T="int?" Value="@context.ChannelNumber" ValueChanged="@(v => SetNumberAsync(context, v))" HideSpinButtons="true" Min="1"
+                                                 Placeholder="—" Variant="Variant.Outlined" Margin="Margin.Dense" aria-label="Channel number" />
+                                </div>
+                                <div class="group-row-name">
+                                    <MudText Typo="Typo.body2">@context.DisplayName</MudText>
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary">@context.ProviderName · @(context.GroupName ?? "No group")</MudText>
+                                </div>
+                                @if (!context.Available)
+                                {
+                                    <MudTooltip Text="Its provider is disabled or no longer lists this channel. It only stays in the lineup if a backup is available." Arrow="true">
+                                        <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined">Unavailable</MudChip>
+                                    </MudTooltip>
+                                }
+                                <MudTooltip Text="@BackupTooltip(context)" Arrow="true">
+                                    <MudButton Variant="Variant.Text" Size="Size.Small" StartIcon="@Icons.Material.Filled.AltRoute" Style="white-space:nowrap;"
+                                               Color="@(context.Sources.Count > 1 ? Color.Primary : Color.Default)" OnClick="@(() => EditSourcesAsync(context))">
+                                        @(context.Sources.Count switch { <= 1 => "Add backup", 2 => "1 backup", var n => $"{n - 1} backups" })
+                                    </MudButton>
+                                </MudTooltip>
+                                <MudTooltip Text="Change name or guide ID" Arrow="true">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" aria-label="Change name or guide ID" OnClick="@(() => StartEdit(context))" />
+                                </MudTooltip>
+                                <MudTooltip Text="Remove from this group" Arrow="true">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" Color="Color.Error" aria-label="Remove from this group"
+                                                   Disabled="_saving" OnClick="@(() => RemoveAsync(context))" />
+                                </MudTooltip>
+                            </div>
+                        </ReorderList>
+                    }
+                </MudPaper>
+            }
+        </MudItem>
+    </MudGrid>
+}
+
+<MudDialog @bind-Visible="_editOpen" Options="@(new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseButton = true })">
+    <TitleContent><MudText Typo="Typo.h6">@_editing?.ProviderDisplayName</MudText></TitleContent>
+    <DialogContent>
+        <MudStack Spacing="3">
+            <MudTextField @bind-Value="_editName" Label="Name" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" HelperText="Empty means the provider's name" />
+            <MudTextField @bind-Value="_editTvgId" Label="Guide ID" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" HelperText="Empty means the provider's guide ID" />
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="@(() => _editOpen = false)">Cancel</MudButton>
+        <MudSpacer />
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_saving" OnClick="SaveEditAsync">Save</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [SupplyParameterFromQuery(Name = "group")] public string? InitialGroup { get; set; }
+
+    private List<SharedGroupDto> _groups = [];
+    private SharedGroupDto? _selected;
+    private UpdateSharedGroupRequest? _form;
+    private List<SharedGroupChannelDto> _channels = [];
+    private List<SharedGroupChannelDto> _pending = [];
+    private List<SharedGroupLinkDto> _links = [];
+    private List<ProviderChoice> _providers = [];
+    // Edited groups whose profiles still publish the old version.
+    private readonly HashSet<string> _changed = [];
+    private bool _loading = true;
+    private bool _saving;
+    private string? _loadError;
+
+    private string _search = string.Empty;
+    private string _searchProvider = string.Empty;
+    private List<ChannelSourceDto> _matches = [];
+
+    private bool _editOpen;
+    private SharedGroupChannelDto? _editing;
+    private string? _editName;
+    private string? _editTvgId;
+
+    private static string Count(int count, string noun) => $"{count} {noun}{(count == 1 ? "" : "s")}";
+
+    private static string BackupTooltip(SharedGroupChannelDto channel) => channel.Sources.Count > 1
+        ? string.Join(" → ", channel.Sources.Select(x => $"{x.DisplayName} ({x.ProviderName})"))
+        : "Choose another channel to play when this one doesn't start";
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            _providers = (await ProfilesService.GetProviderChoicesAsync(null, CancellationToken.None)).Where(x => x.Enabled).ToList();
+            await ReloadAsync(InitialGroup);
+        }
+        catch (Exception ex) { _loadError = $"Failed to load shared groups: {ex.Message}"; }
+        finally { _loading = false; }
+    }
+
+    private async Task ReloadAsync(string? select)
+    {
+        _groups = await Groups.ListAsync(CancellationToken.None);
+        var previous = _selected?.SharedGroupId;
+        _selected = _groups.FirstOrDefault(x => x.SharedGroupId == select) ?? _groups.FirstOrDefault();
+        if (_selected is null)
+            return;
+
+        // Settings being typed survive an edit to the channels.
+        if (previous != _selected.SharedGroupId || _form is null)
+            ResetForm();
+        var channels = await Groups.ListChannelsAsync(_selected.SharedGroupId, CancellationToken.None);
+        _channels = channels.Where(x => x.State == LineupReviewSemantics.ChannelStateIncluded).ToList();
+        _pending = channels.Where(x => x.State != LineupReviewSemantics.ChannelStateIncluded).ToList();
+        _links = await Groups.ListLinksAsync(_selected.SharedGroupId, CancellationToken.None);
+    }
+
+    private async Task SelectAsync(string? groupId)
+    {
+        if (groupId is null || groupId == _selected?.SharedGroupId)
+            return;
+        try { await ReloadAsync(groupId); }
+        catch (Exception ex) { Snackbar.Add($"Failed to load the group: {ex.Message}", Severity.Error); }
+    }
+
+    /// <summary>Runs an edit of the selected group, then shows the result.</summary>
+    private async Task<bool> EditAsync(Func<string, Task<string?>> edit)
+    {
+        if (_selected is null || _saving)
+            return false;
+
+        var groupId = _selected.SharedGroupId;
+        _saving = true;
+        try
+        {
+            var error = await edit(groupId);
+            if (error is null)
+                _changed.Add(groupId);
+            else
+                Snackbar.Add(error, Severity.Error);
+            await ReloadAsync(groupId);
+            return error is null;
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Failed to save: {ex.Message}", Severity.Error);
+            return false;
+        }
+        finally { _saving = false; }
+    }
+
+    // ── Groups ──
+
+    private Task CreateAsync() => AskNameAsync("New Shared Group", new DialogParameters<SharedGroupNameDialog>
+    {
+        { x => x.Description, "Two groups can have the same display name, so \"news1\" and \"news2\" can both be shown as \"News\" to different viewers." },
+        { x => x.AskDisplayName, true },
+        { x => x.Submit, async input =>
+            {
+                var (group, error) = await Groups.CreateAsync(input.Name, input.DisplayName, CancellationToken.None);
+                if (group is not null) await ReloadAsync(group.SharedGroupId);
+                return error;
+            } },
+    });
+
+    private Task CopyAsync()
+    {
+        var source = _selected!;
+        return AskNameAsync($"Copy \"{source.Name}\"", new DialogParameters<SharedGroupNameDialog>
+        {
+            { x => x.Description, "The copy has the same channels, settings and backups. No profile uses it until you add it to one." },
+            { x => x.InitialName, $"{source.Name} copy" },
+            { x => x.ActionLabel, "Copy" },
+            { x => x.Submit, async input =>
+                {
+                    var (copyId, error) = await Groups.CopyAsync(source.SharedGroupId, input.Name, CancellationToken.None);
+                    if (copyId is not null) await ReloadAsync(copyId);
+                    return error;
+                } },
+        });
+    }
+
+    private async Task AskNameAsync(string title, DialogParameters<SharedGroupNameDialog> parameters)
+    {
+        var dialog = await DialogService.ShowAsync<SharedGroupNameDialog>(title, parameters, new DialogOptions { CloseButton = true });
+        await dialog.Result;
+    }
+
+    private async Task DeleteAsync()
+    {
+        var group = _selected!;
+        var warning = group.Profiles.Count == 0
+            ? "No profile uses it."
+            : $"These profiles lose its channels straight away: {string.Join(", ", group.Profiles.Select(x => x.ProfileName))}.";
+        if (await DialogService.ShowMessageBoxAsync("Delete Shared Group", $"Delete \"{group.Name}\"? {warning}", yesText: "Delete", cancelText: "Cancel") != true)
+            return;
+
+        try
+        {
+            if (await Groups.DeleteAsync(group.SharedGroupId, evenIfUsed: true, CancellationToken.None) is { } error)
+                Snackbar.Add(error, Severity.Error);
+            _changed.Remove(group.SharedGroupId);
+            _form = null;
+            await ReloadAsync(null);
+        }
+        catch (Exception ex) { Snackbar.Add($"Failed to delete the group: {ex.Message}", Severity.Error); }
+    }
+
+    private async Task PublishAsync()
+    {
+        try
+        {
+            var profiles = await Groups.PublishAsync(_selected!.SharedGroupId, CancellationToken.None);
+            _changed.Remove(_selected.SharedGroupId);
+            Snackbar.Add($"Updating {Count(profiles, "lineup")}.", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add($"Failed to update the lineups: {ex.Message}", Severity.Error); }
+    }
+
+    // ── Settings ──
+
+    private void ResetForm()
+    {
+        var group = _selected!;
+        _form = new UpdateSharedGroupRequest
+        {
+            Name = group.Name,
+            DisplayName = group.DisplayName,
+            ChannelMode = group.ChannelMode,
+            TrackingPolicy = group.TrackingPolicy == LineupReviewSemantics.TrackingPolicyNotify ? LineupReviewSemantics.TrackingPolicyReview : group.TrackingPolicy,
+            TrackingKeywords = group.TrackingKeywords,
+            AutoNumStart = group.AutoNumStart,
+            AutoNumEnd = group.AutoNumEnd,
+        };
+    }
+
+    private bool IsFormChanged => _selected is { } group && _form is { } form
+        && ((form.Name, form.DisplayName, form.ChannelMode, form.AutoNumStart, form.AutoNumEnd, form.TrackingKeywords ?? "")
+                != (group.Name, group.DisplayName, group.ChannelMode, group.AutoNumStart, group.AutoNumEnd, group.TrackingKeywords ?? "")
+            || (form.TrackingPolicy != group.TrackingPolicy && group.TrackingPolicy != LineupReviewSemantics.TrackingPolicyNotify));
+
+    private async Task SaveSettingsAsync()
+    {
+        if (await EditAsync(id => Groups.UpdateAsync(id, _form!, CancellationToken.None)))
+            ResetForm();
+    }
+
+    private async Task<IEnumerable<SharedGroupLinkDto>> SearchLinksAsync(string? value, CancellationToken token) =>
+        await Groups.SearchLinksAsync(_selected!.SharedGroupId, value, token);
+
+    private Task LinkAsync(SharedGroupLinkDto? link) => link is null
+        ? Task.CompletedTask
+        : EditAsync(id => Groups.AddLinkAsync(id, link.ProviderGroupId, CancellationToken.None));
+
+    private Task UnlinkAsync(SharedGroupLinkDto link) => EditAsync(async id =>
+    {
+        await Groups.RemoveLinkAsync(id, link.ProviderGroupId, CancellationToken.None);
+        return null;
+    });
+
+    // ── Channels ──
+
+    private async Task SearchAsync(string? value)
+    {
+        _search = value ?? string.Empty;
+        var (search, provider) = (_search, _searchProvider);
+        try
+        {
+            var matches = await Groups.SearchChannelsAsync(search, provider.Length == 0 ? null : provider, CancellationToken.None);
+            // A slower search for earlier text must not replace the latest results.
+            if ((search, provider) == (_search, _searchProvider))
+                _matches = matches;
+        }
+        catch (Exception ex) { Snackbar.Add($"Search failed: {ex.Message}", Severity.Error); }
+    }
+
+    private Task AddAsync(List<string> providerChannelIds) => EditAsync(id => Groups.AddChannelsAsync(id, providerChannelIds, CancellationToken.None));
+
+    private Task RemoveAsync(SharedGroupChannelDto channel) => EditAsync(_ => Groups.RemoveChannelAsync(channel.SharedGroupChannelId, CancellationToken.None));
+
+    private Task SaveOrderAsync() => EditAsync(id => Groups.SetChannelOrderAsync(id, _channels.Select(x => x.SharedGroupChannelId).ToList(), CancellationToken.None));
+
+    private Task ResetOrderAsync() => EditAsync(id => Groups.SetChannelOrderAsync(id, [], CancellationToken.None));
+
+    private Task SetNumberAsync(SharedGroupChannelDto channel, int? number) => EditAsync(_ => Groups.UpdateChannelAsync(
+        channel.SharedGroupChannelId,
+        new UpdateSharedGroupChannelRequest { ChannelNumber = number, DisplayName = channel.DisplayNameOverride, TvgId = channel.TvgIdOverride },
+        CancellationToken.None));
+
+    private void StartEdit(SharedGroupChannelDto channel)
+        => (_editing, _editName, _editTvgId, _editOpen) = (channel, channel.DisplayNameOverride, channel.TvgIdOverride, true);
+
+    private async Task SaveEditAsync()
+    {
+        var channel = _editing!;
+        if (await EditAsync(_ => Groups.UpdateChannelAsync(
+                channel.SharedGroupChannelId,
+                new UpdateSharedGroupChannelRequest { ChannelNumber = channel.ChannelNumber, DisplayName = _editName, TvgId = _editTvgId },
+                CancellationToken.None)))
+            _editOpen = false;
+    }
+
+    private async Task EditSourcesAsync(SharedGroupChannelDto channel)
+    {
+        var dialog = await DialogService.ShowAsync<ChannelSourcesDialog>(
+            $"Sources for {channel.DisplayName}",
+            new DialogParameters<ChannelSourcesDialog> { { x => x.SharedChannel, channel } },
+            new DialogOptions { MaxWidth = MaxWidth.Medium, CloseButton = true });
+        if (await dialog.Result is { Canceled: false })
+            await EditAsync(_ => Task.FromResult<string?>(null));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var groupId in _changed)
+            await Groups.PublishAsync(groupId, CancellationToken.None);
+    }
+}

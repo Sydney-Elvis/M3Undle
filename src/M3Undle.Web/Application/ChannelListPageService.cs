@@ -130,8 +130,10 @@ public sealed class ChannelListPageService(
         var channelFilter = await db.ProfileGroupChannelFilters
             .Include(x => x.ProfileGroupFilter)
             .FirstOrDefaultAsync(
+                // An excluded group is not what put the channel in the lineup, so editing it would do nothing.
                 x => x.ProviderChannelId == providerChannelId
-                     && x.ProfileGroupFilter.ProfileId == profileId,
+                     && x.ProfileGroupFilter.ProfileId == profileId
+                     && x.ProfileGroupFilter.Decision != LineupReviewSemantics.GroupDecisionExclude,
                 cancellationToken);
 
         if (channelFilter is null)
@@ -249,8 +251,10 @@ public sealed class ChannelListPageService(
         var channelFilter = await db.ProfileGroupChannelFilters
             .Include(x => x.ProfileGroupFilter)
             .FirstOrDefaultAsync(
+                // An excluded group is not what put the channel in the lineup, so editing it would do nothing.
                 x => x.ProviderChannelId == providerChannelId
-                     && x.ProfileGroupFilter.ProfileId == profileId,
+                     && x.ProfileGroupFilter.ProfileId == profileId
+                     && x.ProfileGroupFilter.Decision != LineupReviewSemantics.GroupDecisionExclude,
                 cancellationToken);
 
         if (channelFilter is null)

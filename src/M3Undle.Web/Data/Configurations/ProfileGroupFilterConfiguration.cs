@@ -24,6 +24,7 @@ public sealed class ProfileGroupFilterConfiguration : IEntityTypeConfiguration<P
         builder.Property(x => x.IsNew).HasColumnName("is_new").IsRequired().HasDefaultValue(false);
         builder.Property(x => x.TrackNewChannels).HasColumnName("track_new_channels").IsRequired().HasDefaultValue(false);
         builder.Property(x => x.SortOverride).HasColumnName("sort_override");
+        builder.Property(x => x.Position).HasColumnName("position");
         builder.Property(x => x.CreatedUtc).HasColumnName("created_utc").IsRequired();
         builder.Property(x => x.UpdatedUtc).HasColumnName("updated_utc").IsRequired();
 

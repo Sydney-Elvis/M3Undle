@@ -510,7 +510,7 @@ public sealed class SnapshotRefreshService(
     /// <summary>
     /// Removes provider channels nobody depends on. A channel is purged only when it is inactive, has been
     /// unseen for <paramref name="channelRetentionDays"/>, and carries no user intent: no included
-    /// selection or override, no custom-group membership, no channel source and no manual EPG mapping.
+    /// selection or override, no custom-group or shared-group membership, no channel source and no manual EPG mapping.
     /// Fetch-run history is trimmed separately and never decides whether a channel survives, so a stretch
     /// of failed fetches can no longer age out the last good lineup.
     /// </summary>
@@ -530,6 +530,13 @@ public sealed class SnapshotRefreshService(
                     || f.ChannelNumber != null
                     || f.TvgIdOverride != null))
             && !db.ProfileCustomGroupChannels.Any(x => x.ProviderChannelId == c.ProviderChannelId)
+            && !db.SharedGroupChannels.Any(x => x.ProviderChannelId == c.ProviderChannelId
+                && (x.State == LineupReviewSemantics.ChannelStateIncluded
+                    || x.ChannelNumber != null
+                    || x.DisplayNameOverride != null
+                    || x.TvgIdOverride != null
+                    || x.Sources.Any()))
+            && !db.SharedGroupChannelSources.Any(x => x.ProviderChannelId == c.ProviderChannelId)
             && !db.ChannelSources.Any(x => x.ProviderChannelId == c.ProviderChannelId)
             && !db.EpgChannelMappings.Any(m => m.ProviderChannelId == c.ProviderChannelId && m.MappingMode == "manual"));
 
@@ -545,6 +552,10 @@ public sealed class SnapshotRefreshService(
             // which is not enabled. Whatever remains on a purgeable channel is unedited review state
             // (pending/excluded, no overrides) or an automatic EPG mapping, so nothing of the user's goes.
             await db.ProfileGroupChannelFilters
+                .Where(x => purgeableIds.Contains(x.ProviderChannelId))
+                .ExecuteDeleteAsync(ct);
+
+            await db.SharedGroupChannels
                 .Where(x => purgeableIds.Contains(x.ProviderChannelId))
                 .ExecuteDeleteAsync(ct);
 
