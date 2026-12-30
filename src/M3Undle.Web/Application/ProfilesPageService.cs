@@ -167,9 +167,23 @@ internal sealed class ProfilesPageService(
                 .SetProperty(p => p.UpdatedUtc, now), ct);
 
         eventBus.Publish(AppEventKind.ProviderActivated);
-        refreshTrigger.TriggerRefresh();
+        await QueueFirstLineupAsync(db, refreshTrigger, profileId, ct);
 
         return null;
+    }
+
+    /// <summary>
+    /// Every enabled profile is kept published, so one that becomes active needs a run only when it has no
+    /// lineup yet. If its lineup is older than the schedule allows, the schedule refreshes it.
+    /// </summary>
+    internal static async Task<bool> QueueFirstLineupAsync(
+        ApplicationDbContext db, IRefreshTrigger refreshTrigger, string profileId, CancellationToken ct)
+    {
+        if (await db.Snapshots.AnyAsync(x => x.ProfileId == profileId && x.Status == "active", ct))
+            return false;
+
+        refreshTrigger.QueueProfileUpdate([profileId]);
+        return true;
     }
 
     public async Task AutoActivateProfileIfNoneAsync(string profileId, CancellationToken ct)
@@ -177,19 +191,27 @@ internal sealed class ProfilesPageService(
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
 
+        if (await ActivateIfNoneAsync(db, profileId, ct))
+            refreshTrigger.QueueProfileUpdate([profileId]);
+    }
+
+    private async Task<bool> ActivateIfNoneAsync(ApplicationDbContext db, string profileId, CancellationToken ct)
+    {
         var hasActive = await db.Profiles.AsNoTracking().AnyAsync(x => x.IsActive, ct);
         if (hasActive)
-            return;
+            return false;
 
         var now = DateTime.UtcNow;
-        await db.Profiles
+        var updated = await db.Profiles
             .Where(x => x.ProfileId == profileId && x.Enabled)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(p => p.IsActive, true)
                 .SetProperty(p => p.UpdatedUtc, now), ct);
+        if (updated == 0)
+            return false;
 
         eventBus.Publish(AppEventKind.ProviderActivated);
-        refreshTrigger.TriggerRefresh();
+        return true;
     }
 
     public async Task<(bool XtreamEnabled, bool HdhrEnabled)> GetEndpointFlagsAsync(CancellationToken ct)
@@ -262,6 +284,77 @@ internal sealed class ProfilesPageService(
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Every provider, and whether it must be downloaded before this profile can use it. Pass no profile
+    /// for one that is about to be created.
+    /// </summary>
+    public async Task<List<ProviderChoice>> GetProviderChoicesAsync(string? profileId, CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+
+        var needDownload = await ProfileProviderLinks.WhereDownloadNeeded(db, profileId).Select(x => x.ProviderId).ToHashSetAsync(ct);
+        return (await db.Providers.AsNoTracking().Select(x => new { x.ProviderId, x.Name, x.Enabled }).ToListAsync(ct))
+            .OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(x => new ProviderChoice(x.ProviderId, x.Name, x.Enabled, needDownload.Contains(x.ProviderId)))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Sets which providers a profile uses, and their order. Adding or removing one updates this profile's
+    /// lineup, downloading only what is not stored. A new order alone waits for the next build, as with
+    /// <see cref="SetProviderOrderAsync"/>. Returns a message when the list is not acceptable.
+    /// </summary>
+    public async Task<(bool Found, string? Error, bool Updating)> SetProvidersAsync(
+        string profileId, IReadOnlyList<string> providerIds, CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+
+        var profile = await db.Profiles.AsNoTracking().SingleOrDefaultAsync(x => x.ProfileId == profileId, ct);
+        if (profile is null)
+            return (false, null, false);
+
+        if (providerIds.Distinct(StringComparer.Ordinal).Count() != providerIds.Count)
+            return (true, "The same provider is listed twice.", false);
+
+        var enabledById = await db.Providers
+            .Where(x => providerIds.Contains(x.ProviderId))
+            .ToDictionaryAsync(x => x.ProviderId, x => x.Enabled, ct);
+        if (enabledById.Count != providerIds.Count)
+            return (true, "A provider in the list no longer exists. Reload and try again.", false);
+
+        var links = await db.ProfileProviders.Where(x => x.ProfileId == profileId).ToDictionaryAsync(x => x.ProviderId, ct);
+        var removed = links.Values.Where(x => !providerIds.Contains(x.ProviderId)).ToList();
+        db.ProfileProviders.RemoveRange(removed);
+
+        var changed = removed.Count > 0;
+        foreach (var (index, providerId) in providerIds.Index())
+        {
+            if (!links.TryGetValue(providerId, out var link))
+            {
+                link = new ProfileProvider { ProfileId = profileId, ProviderId = providerId };
+                db.ProfileProviders.Add(link);
+            }
+
+            // A disabled provider adds nothing to the lineup until it is enabled, which starts its own run.
+            changed |= !link.Enabled && enabledById[providerId];
+            link.Enabled = true;
+            link.Priority = index + 1;
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        if (providerIds.Count > 0)
+            await ActivateIfNoneAsync(db, profileId, ct);
+
+        var updating = changed && profile.Enabled;
+        if (updating)
+            refreshTrigger.QueueProfileUpdate([profileId]);
+        eventBus.Publish(AppEventKind.ProviderChanged);
+        return (true, null, updating);
     }
 
     /// <summary>

@@ -147,7 +147,12 @@ public sealed class SnapshotBuilder(
         bool IsActiveProfile);
 
     /// <summary>Full refresh: fetch all enabled providers, sync to DB, then build snapshots.</summary>
-    public async Task<(bool Succeeded, string? ErrorSummary, IReadOnlySet<string> FetchedProviderIds, string? ChangeClass, IReadOnlySet<string> AffectedProfileIds)> RunAsync(CancellationToken cancellationToken)
+    public Task<(bool Succeeded, string? ErrorSummary, IReadOnlySet<string> FetchedProviderIds, string? ChangeClass, IReadOnlySet<string> AffectedProfileIds)> RunAsync(CancellationToken cancellationToken)
+        => RunAsync(RefreshRequest.Full, cancellationToken);
+
+    /// <summary>Fetches the providers the request needs, syncs them to the DB, then builds its profiles.</summary>
+    public async Task<(bool Succeeded, string? ErrorSummary, IReadOnlySet<string> FetchedProviderIds, string? ChangeClass, IReadOnlySet<string> AffectedProfileIds)> RunAsync(
+        RefreshRequest request, CancellationToken cancellationToken)
     {
         using var scope = logger.BeginScope(new Dictionary<string, object> { ["EventType"] = "Refresh" });
 
@@ -166,10 +171,15 @@ public sealed class SnapshotBuilder(
         var aggregateProfileIds = new HashSet<string>();
         var synced = new Dictionary<string, ProviderSync>(StringComparer.Ordinal);
 
+        // Decided now rather than when the request was made: a run in between may have stored the data.
+        var toFetch = request.FetchAll
+            ? providers
+            : await SelectProvidersToFetchAsync(providers, request, cancellationToken);
+
         var scheduleSettings = await refreshScheduleService.GetActiveProfileSettingsAsync(cancellationToken);
         var defaultIntervalHours = scheduleSettings?.Settings.IntervalHours;
 
-        foreach (var provider in providers)
+        foreach (var provider in toFetch)
         {
             var (sync, error) = await SyncProviderAsync(provider, defaultIntervalHours, cancellationToken);
             if (error is not null) lastErrorSummary = error;
@@ -180,10 +190,14 @@ public sealed class SnapshotBuilder(
             aggregateProfileIds.UnionWith(sync.ProfileIds);
         }
 
+        if (request.BuildAll || !request.ProfileIds.IsEmpty)
+            aggregateProfileIds.UnionWith(await GetBuildableProfileIdsAsync(request.BuildAll ? null : request.ProfileIds, cancellationToken));
+
         // A profile is built once, after all of its providers have synced. A provider that failed
         // contributes what it last synced.
         foreach (var profileId in aggregateProfileIds)
         {
+            await SetUpFromStoredGroupsAsync(profileId, synced, cancellationToken);
             var (s, e, cc) = await BuildProfileAsync(profileId, synced, cancellationToken);
             if (s) anySucceeded = true;
             if (e is not null) lastErrorSummary = e;
@@ -219,16 +233,12 @@ public sealed class SnapshotBuilder(
         string? lastErrorSummary = null;
         string? aggregateChangeClass = ChangeClasses.None;
 
-        var profileIds = await db.ProfileProviders
-            .AsNoTracking()
-            .Where(x => x.Enabled && x.Provider.Enabled && x.Profile.Enabled)
-            .Select(x => x.ProfileId)
-            .Distinct()
-            .ToListAsync(cancellationToken);
+        var profileIds = await GetBuildableProfileIdsAsync(null, cancellationToken);
         var nothingSynced = new Dictionary<string, ProviderSync>(StringComparer.Ordinal);
 
         foreach (var profileId in profileIds)
         {
+            await SetUpFromStoredGroupsAsync(profileId, nothingSynced, cancellationToken);
             var (s, e, cc) = await BuildProfileAsync(profileId, nothingSynced, cancellationToken);
             if (s) anySucceeded = true;
             if (e is not null) lastErrorSummary = e;
@@ -236,6 +246,59 @@ public sealed class SnapshotBuilder(
         }
 
         return (anySucceeded, lastErrorSummary, aggregateChangeClass, profileIds.ToHashSet(StringComparer.Ordinal));
+    }
+
+    /// <summary>Enabled profiles with an enabled provider, limited to <paramref name="profileIds"/> when given.</summary>
+    private Task<List<string>> GetBuildableProfileIdsAsync(IReadOnlySet<string>? profileIds, CancellationToken cancellationToken)
+    {
+        var links = db.ProfileProviders
+            .AsNoTracking()
+            .Where(x => x.Enabled && x.Provider.Enabled && x.Profile.Enabled);
+        if (profileIds is not null)
+            links = links.Where(x => profileIds.Contains(x.ProfileId));
+
+        return links.Select(x => x.ProfileId).Distinct().ToListAsync(cancellationToken);
+    }
+
+    private async Task<List<Provider>> SelectProvidersToFetchAsync(
+        List<Provider> providers, RefreshRequest request, CancellationToken cancellationToken)
+    {
+        var wanted = request.FetchProviderIds.ToHashSet(StringComparer.Ordinal);
+        foreach (var profileId in await GetBuildableProfileIdsAsync(request.ProfileIds, cancellationToken))
+        {
+            var linked = db.ProfileProviders.Where(x => x.ProfileId == profileId && x.Enabled).Select(x => x.ProviderId);
+            wanted.UnionWith(await ProfileProviderLinks.WhereDownloadNeeded(db, profileId)
+                .Where(x => linked.Contains(x.ProviderId))
+                .Select(x => x.ProviderId)
+                .ToListAsync(cancellationToken));
+        }
+
+        return providers.Where(x => wanted.Contains(x.ProviderId)).ToList();
+    }
+
+    /// <summary>
+    /// Creates the group choices a profile does not have yet for providers that were not fetched in this
+    /// run, as the fetch would have: a provider linked from stored data has none.
+    /// </summary>
+    private async Task SetUpFromStoredGroupsAsync(
+        string profileId, IReadOnlyDictionary<string, ProviderSync> synced, CancellationToken cancellationToken)
+    {
+        var providerIds = await db.ProfileProviders
+            .AsNoTracking()
+            .Where(x => x.ProfileId == profileId && x.Enabled && x.Provider.Enabled)
+            .Select(x => x.ProviderId)
+            .ToListAsync(cancellationToken);
+
+        foreach (var providerId in providerIds.Where(x => !synced.ContainsKey(x)))
+        {
+            var isInitial = (await GetInitialProfileProviderSyncProfileIdsAsync(providerId, [profileId], cancellationToken)).Count > 0;
+            if (await SyncGroupFiltersAsync(profileId, providerId, !isInitial, cancellationToken) == 0)
+                continue;
+
+            var now = DateTime.UtcNow;
+            await SyncPendingChannelReviewsAsync(profileId, providerId, now, !isInitial, cancellationToken);
+            await customGroupService.SyncPendingChannelReviewsAsync(profileId, providerId, now, cancellationToken);
+        }
     }
 
     private async Task<List<Provider>> GetOrderedEnabledProvidersAsync(CancellationToken cancellationToken)
@@ -2397,7 +2460,8 @@ public sealed class SnapshotBuilder(
         return Convert.ToHexString(bytes).ToLowerInvariant();
     }
 
-    private async Task SyncGroupFiltersAsync(
+    /// <summary>Returns the number of group choices created.</summary>
+    private async Task<int> SyncGroupFiltersAsync(
         string profileId,
         string providerId,
         bool markNewGroups,
@@ -2441,6 +2505,8 @@ public sealed class SnapshotBuilder(
             await db.SaveChangesAsync(cancellationToken);
             logger.LogInformation("Created {Count} new group filter(s) (auto-included) for profile {ProfileId}.", newFilters.Count, profileId);
         }
+
+        return newFilters.Count;
     }
 
     private async Task SyncPendingChannelReviewsAsync(

@@ -22,16 +22,15 @@ public sealed class SnapshotRefreshService(
     ILogger<SnapshotRefreshService> logger)
     : BackgroundService, IRefreshTrigger
 {
-    private enum RefreshMode { FetchAndBuild, BuildOnly }
-
     // Semaphore guards the running refresh — at-most-one execution at a time
     private readonly SemaphoreSlim _executionGate = new(1, 1);
 
-    // Bounded channel collapses multiple triggers to at-most-one queued run
-    private readonly Channel<RefreshMode> _triggerChannel = Channel.CreateBounded<RefreshMode>(
-        new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
+    // At most one run waits: later requests are merged into it. The channel only signals that there is one.
+    private readonly Channel<bool> _triggerChannel = Channel.CreateBounded<bool>(
+        new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
 
     private readonly Lock _enqueueLock = new();
+    private RefreshRequest? _waiting;
 
     // Current run CTS — cancelled by CancelRefresh(); null when no run is active
     private volatile CancellationTokenSource? _currentRunCts;
@@ -56,7 +55,7 @@ public sealed class SnapshotRefreshService(
         if (_executionGate.CurrentCount == 0)
             return false; // Already running — caller returns 409
 
-        Enqueue(RefreshMode.FetchAndBuild);
+        Enqueue(RefreshRequest.Full);
         return true;
     }
 
@@ -65,24 +64,33 @@ public sealed class SnapshotRefreshService(
         if (_executionGate.CurrentCount == 0)
             return false; // Already running — caller returns 409
 
-        Enqueue(RefreshMode.BuildOnly);
+        Enqueue(RefreshRequest.Build);
         return true;
     }
 
-    public void QueueBuild() => Enqueue(RefreshMode.BuildOnly);
+    public void QueueBuild() => Enqueue(RefreshRequest.Build);
 
-    public void QueueRefresh() => Enqueue(RefreshMode.FetchAndBuild);
+    public void QueueRefresh() => Enqueue(RefreshRequest.Full);
 
-    // A refresh also builds, so a build never displaces one that is waiting.
-    private void Enqueue(RefreshMode mode)
+    public void QueueProfileUpdate(IReadOnlyCollection<string> profileIds, IReadOnlyCollection<string>? fetchProviderIds = null)
+        => Enqueue(RefreshRequest.ForProfiles(profileIds, fetchProviderIds));
+
+    private void Enqueue(RefreshRequest request)
     {
         lock (_enqueueLock)
         {
-            if (mode == RefreshMode.BuildOnly
-                && _triggerChannel.Reader.TryPeek(out var waiting) && waiting == RefreshMode.FetchAndBuild)
-                return;
+            _waiting = _waiting?.Merge(request) ?? request;
+            _triggerChannel.Writer.TryWrite(true);
+        }
+    }
 
-            _triggerChannel.Writer.TryWrite(mode);
+    private RefreshRequest? TakeWaiting()
+    {
+        lock (_enqueueLock)
+        {
+            var request = _waiting;
+            _waiting = null;
+            return request;
         }
     }
 
@@ -125,7 +133,7 @@ public sealed class SnapshotRefreshService(
         // Process triggers
         try
         {
-            await foreach (var mode in _triggerChannel.Reader.ReadAllAsync(stoppingToken))
+            await foreach (var _ in _triggerChannel.Reader.ReadAllAsync(stoppingToken))
             {
                 // Non-blocking acquire: if something is already running, drop the trigger
                 if (!await _executionGate.WaitAsync(0, stoppingToken))
@@ -137,10 +145,14 @@ public sealed class SnapshotRefreshService(
                 try
                 {
                     using var refreshScope = logger.BeginScope(new Dictionary<string, object> { ["EventType"] = "Refresh" });
-                    if (mode == RefreshMode.BuildOnly)
+                    // Taken only now, so a request made up to this point still joins the run.
+                    if (TakeWaiting() is not { } request)
+                        continue;
+
+                    if (request.IsBuildOnly)
                         await RunBuildOnlyAsync(stoppingToken);
                     else
-                        await RunRefreshAsync(stoppingToken);
+                        await RunRefreshAsync(request, stoppingToken);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
@@ -245,7 +257,7 @@ public sealed class SnapshotRefreshService(
                     if (!stoppingToken.IsCancellationRequested)
                     {
                         if (_executionGate.CurrentCount > 0)
-                            Enqueue(RefreshMode.FetchAndBuild);
+                            Enqueue(RefreshRequest.Full);
                         else
                             logger.LogDebug("Scheduled refresh trigger skipped — a refresh is already in progress.");
                     }
@@ -344,7 +356,7 @@ public sealed class SnapshotRefreshService(
                 logger.LogInformation(
                     "Startup recovery: last snapshot {LastSnapshot} is stale (threshold: {Threshold}h) — triggering refresh.",
                     lastSnapshotUtc?.ToString("u") ?? "none", thresholdHours);
-                Enqueue(RefreshMode.FetchAndBuild);
+                Enqueue(RefreshRequest.Full);
             }
             else
             {
@@ -383,7 +395,7 @@ public sealed class SnapshotRefreshService(
     // Refresh execution
     // -------------------------------------------------------------------------
 
-    private async Task RunRefreshAsync(CancellationToken stoppingToken)
+    private async Task RunRefreshAsync(RefreshRequest request, CancellationToken stoppingToken)
     {
         _cancelledByUser = false;
         var timeoutMinutes = Math.Max(1, refreshOptions.Value.TimeoutMinutes);
@@ -394,7 +406,11 @@ public sealed class SnapshotRefreshService(
         try { await eventService.CleanupOldEventsAsync(stoppingToken); }
         catch (Exception ex) when (ex is not OperationCanceledException) { logger.LogWarning(ex, "Event cleanup failed."); }
 
-        logger.LogInformation("Snapshot refresh started.");
+        if (request.FetchAll)
+            logger.LogInformation("Snapshot refresh started.");
+        else
+            logger.LogInformation("Snapshot update started for {ProfileCount} profile(s) and {ProviderCount} provider(s).",
+                request.ProfileIds.Count, request.FetchProviderIds.Count);
         _refreshStartedAt = timeProvider.GetUtcNow().UtcDateTime;
         eventBus.Publish(AppEventKind.RefreshStarted);
         bool succeeded = false;
@@ -412,7 +428,7 @@ public sealed class SnapshotRefreshService(
 
             await using var scope = scopeFactory.CreateAsyncScope();
             var builder = scope.ServiceProvider.GetRequiredService<SnapshotBuilder>();
-            var (s, e, fetchedProviderIds, cc, profileIds) = await builder.RunAsync(runCts.Token);
+            var (s, e, fetchedProviderIds, cc, profileIds) = await builder.RunAsync(request, runCts.Token);
             (succeeded, errorSummary, changeClass, affectedProfileIds) = (s, e, cc, profileIds);
             if (fetchedProviderIds.Count > 0)
                 await PurgeStaleProviderDataAsync(fetchedProviderIds, stoppingToken);

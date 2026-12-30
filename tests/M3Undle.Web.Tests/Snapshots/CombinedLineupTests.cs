@@ -146,6 +146,64 @@ public sealed class CombinedLineupTests
             guide.Descendants("programme").Select(x => (x.Attribute("channel")!.Value, x.Element("title")!.Value)).ToArray());
     }
 
+    [TestMethod]
+    public async Task ProfileUpdate_LinksASyncedProviderFromStoredData_AsARefreshWould()
+    {
+        await using var test = await TwoProviders.CreateAsync();
+        await test.PublishBothAsync();
+        await test.AddProfileAsync("stored", "provider-a", "provider-b");
+        await test.AddProfileAsync("fetched", "provider-a", "provider-b");
+
+        var requested = await test.UpdateAsync(RefreshRequest.ForProfiles(["stored"]));
+        Assert.IsEmpty(requested, "Both providers are stored, so nothing is downloaded.");
+        await using (var db = test.Fixture.CreateDbContext())
+            Assert.IsFalse(await db.Snapshots.AnyAsync(x => x.ProfileId == "fetched"), "Only the requested profile is built.");
+
+        await test.RefreshAsync(PrimaryPlaylist, BackupPlaylist);
+
+        await using var verify = test.Fixture.CreateDbContext();
+        var choices = (await verify.ProfileGroupFilters.Select(x => new { x.ProfileId, x.ProviderGroup.ProviderId, x.ProviderGroup.RawName, x.Decision, x.ChannelMode, x.IsNew }).ToListAsync())
+            .ToLookup(x => x.ProfileId, x => (x.ProviderId, x.RawName, x.Decision, x.ChannelMode, x.IsNew));
+        Assert.AreEqual(2, choices["stored"].Count());
+        CollectionAssert.AreEquivalent(choices["fetched"].ToArray(), choices["stored"].ToArray());
+        Assert.IsFalse(choices["stored"].Any(x => x.IsNew));
+    }
+
+    [TestMethod]
+    public async Task ProfileUpdate_DownloadsOnlyTheProviderThatIsMissing()
+    {
+        await using var test = await TwoProviders.CreateAsync();
+        await test.RefreshAsync(PrimaryPlaylist, backup: null);
+        await test.AddProfileAsync("profile-2", "provider-a", "provider-b");
+
+        var first = await test.UpdateAsync(RefreshRequest.ForProfiles(["profile-2"]));
+        CollectionAssert.AreEqual(new[] { "provider-b.example.invalid" }, first);
+
+        Assert.IsEmpty(await test.UpdateAsync(RefreshRequest.ForProfiles(["profile-2"])), "Its data is stored now.");
+    }
+
+    // Channels in a group that every profile excludes are not stored, so a new profile would see it empty.
+    [TestMethod]
+    public async Task ProfileUpdate_DownloadsAProviderAgain_WhenAGroupItNeedsWasSkipped()
+    {
+        await using var test = await TwoProviders.CreateAsync();
+        await test.RefreshAsync(PrimaryPlaylist, BackupPlaylist);
+        await using (var db = test.Fixture.CreateDbContext())
+        {
+            await db.ProfileGroupFilters.Where(x => x.ProviderGroup.ProviderId == "provider-b")
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Decision, "exclude"));
+        }
+
+        await test.RefreshAsync(PrimaryPlaylist, BackupPlaylist);
+        Assert.IsEmpty(await test.UpdateAsync(RefreshRequest.ForProfiles(["profile-1"])), "The profile that excludes the group does not need it.");
+
+        await test.AddProfileAsync("profile-2", "provider-b");
+        CollectionAssert.AreEqual(new[] { "provider-b.example.invalid" }, await test.UpdateAsync(RefreshRequest.ForProfiles(["profile-2"])));
+
+        await using var verify = test.Fixture.CreateDbContext();
+        Assert.IsTrue((await verify.ProviderChannels.SingleAsync(x => x.DisplayName == "Bravo")).Active);
+    }
+
     private static string Guide(string channelId, string title)
     {
         var start = DateTime.UtcNow.AddHours(-1);
@@ -368,6 +426,24 @@ public sealed class CombinedLineupTests
             await Fixtures.CreateBuilder(db, HttpStatusCode.OK, "", directory, handler: handler).RunAsync(CancellationToken.None);
         }
 
+        public async Task AddProfileAsync(string profileId, params string[] providerIds)
+        {
+            await using var db = Fixture.CreateDbContext();
+            db.Profiles.Add(Fixtures.NewProfile(profileId));
+            db.ProfileProviders.AddRange(providerIds.Select(x => Fixtures.NewProfileProvider(x, profileId)));
+            await db.SaveChangesAsync();
+        }
+
+        /// <summary>Runs the request with both providers available, and returns the hosts it downloaded from.</summary>
+        public async Task<List<string>> UpdateAsync(RefreshRequest request)
+        {
+            await using var db = Fixture.CreateDbContext();
+            var handler = new Playlists(PrimaryPlaylist, BackupPlaylist);
+            var result = await Fixtures.CreateBuilder(db, HttpStatusCode.OK, "", directory, handler: handler).RunAsync(request, CancellationToken.None);
+            Assert.IsNull(result.ErrorSummary);
+            return handler.PlaylistHosts;
+        }
+
         public async Task PublishBothAsync()
         {
             await RefreshAsync(PrimaryPlaylist, BackupPlaylist);
@@ -445,8 +521,12 @@ public sealed class CombinedLineupTests
 
     private sealed class Playlists(string primary, string? backup) : HttpMessageHandler
     {
+        public List<string> PlaylistHosts { get; } = [];
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (request.RequestUri!.AbsolutePath.EndsWith(".m3u", StringComparison.Ordinal))
+                PlaylistHosts.Add(request.RequestUri.Host);
             var content = request.RequestUri!.Host.StartsWith("provider-a", StringComparison.Ordinal) ? primary : backup;
             return Task.FromResult(content is null
                 ? new HttpResponseMessage(HttpStatusCode.InternalServerError)

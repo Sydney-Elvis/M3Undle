@@ -224,10 +224,7 @@ else
                                 <th><MudTooltip Text="Order in the lineup. Automatic channel numbers are given to the first provider first" Placement="Placement.Top"><span style="cursor:help">Order</span></MudTooltip></th>
                                 <th><MudTooltip Text="When the provider's playlist subscription expires" Placement="Placement.Top"><span style="cursor:help">Expires</span></MudTooltip></th>
                                 <th><MudTooltip Text="Current health based on the most recent fetch attempt" Placement="Placement.Top"><span style="cursor:help">Status</span></MudTooltip></th>
-                                @if (profile.Providers.Count > 1)
-                                {
-                                    <th></th>
-                                }
+                                <th></th>
                             </tr>
                         </thead>
                         <tbody>
@@ -281,37 +278,57 @@ else
                                             <StatusChip Label="OK" Color="Color.Success" />
                                         }
                                     </td>
-                                    @if (profile.Providers.Count > 1)
-                                    {
-                                        <td style="white-space:nowrap; text-align:right;" @onclick:stopPropagation="true">
+                                    <td style="white-space:nowrap; text-align:right;" @onclick:stopPropagation="true">
+                                        @if (profile.Providers.Count > 1)
+                                        {
                                             <MudTooltip Text="Move up" Arrow="true">
                                                 <MudIconButton Icon="@Icons.Material.Filled.ArrowUpward" Size="Size.Small" aria-label="Move up"
-                                                               Disabled="@(index == 0 || _savingProviderOrder)" OnClick="@(() => MoveProvider(index, -1))" />
+                                                               Disabled="@(index == 0 || _savingProviders)" OnClick="@(() => MoveProvider(index, -1))" />
                                             </MudTooltip>
                                             <MudTooltip Text="Move down" Arrow="true">
                                                 <MudIconButton Icon="@Icons.Material.Filled.ArrowDownward" Size="Size.Small" aria-label="Move down"
-                                                               Disabled="@(index == profile.Providers.Count - 1 || _savingProviderOrder)" OnClick="@(() => MoveProvider(index, 1))" />
+                                                               Disabled="@(index == profile.Providers.Count - 1 || _savingProviders)" OnClick="@(() => MoveProvider(index, 1))" />
                                             </MudTooltip>
-                                        </td>
-                                    }
+                                        }
+                                        <MudTooltip Text="Remove from this profile" Arrow="true">
+                                            <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" Color="Color.Error" aria-label="Remove from this profile"
+                                                           Disabled="_savingProviders" OnClick="@(() => profile.Providers.RemoveAt(index))" />
+                                        </MudTooltip>
+                                    </td>
                                 </tr>
                             }
                         </tbody>
                     </MudSimpleTable>
+                }
 
-                    @if (_providerOrderChanged)
-                    {
-                        <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mt-3">
-                            Automatic channel numbers may change. After saving, check them under Mapped in Channel Mapping, then build output.
-                            Until then, the next scheduled refresh also applies the new order.
-                        </MudAlert>
-                        <MudStack Row="true" Justify="Justify.FlexEnd" Class="mt-2">
-                            <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_savingProviderOrder" OnClick="ReloadDetailAsync">Cancel</MudButton>
-                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="_savingProviderOrder" OnClick="SaveProviderOrderAsync">
-                                @(_savingProviderOrder ? "Saving..." : "Save Order")
-                            </MudButton>
-                        </MudStack>
-                    }
+                @{
+                    var addable = _providerChoices.Where(c => profile.Providers.All(p => p.ProviderId != c.ProviderId)).ToList();
+                    var changes = DescribeProviderChanges();
+                }
+                @if (addable.Count > 0)
+                {
+                    <MudMenu Label="Add provider" StartIcon="@Icons.Material.Filled.Add" Variant="Variant.Text" Color="Color.Primary"
+                             Size="Size.Small" Disabled="_savingProviders" Class="mt-2">
+                        @foreach (var choice in addable)
+                        {
+                            <MudMenuItem OnClick="@(() => AddProvider(choice))">@choice.Name@(choice.Enabled ? "" : " (disabled)")</MudMenuItem>
+                        }
+                    </MudMenu>
+                }
+                @if (changes.Count > 0)
+                {
+                    <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mt-3">
+                        @foreach (var change in changes)
+                        {
+                            <div>@change</div>
+                        }
+                    </MudAlert>
+                    <MudStack Row="true" Justify="Justify.FlexEnd" Class="mt-2">
+                        <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_savingProviders" OnClick="ReloadDetailAsync">Cancel</MudButton>
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="_savingProviders" OnClick="SaveProvidersAsync">
+                            @(_savingProviders ? "Saving..." : "Save Providers")
+                        </MudButton>
+                    </MudStack>
                 }
             </MudPaper>
         </MudItem>
@@ -488,8 +505,9 @@ else
     private string? _loadError;
     private bool _loadingRefreshSchedule;
     private bool _savingRefreshSchedule;
-    private bool _providerOrderChanged;
-    private bool _savingProviderOrder;
+    private List<ProviderChoice> _providerChoices = [];
+    private List<ProfileProviderInfoDto> _savedProviders = [];
+    private bool _savingProviders;
     private bool _profileScheduleOverride;
     private string _profileScheduleKind = "6h";
     private bool _profileStartupCatchup = true;
@@ -512,7 +530,7 @@ else
             var error = await ProfilesService.SetProfileActiveAsync(ProfileId, CancellationToken.None);
             if (error is not null) { Snackbar.Add(error, Severity.Error); return; }
             Snackbar.Add($"Profile \"{name}\" is now active.", Severity.Success);
-            _detail = await ProfilesService.GetProfileDetailAsync(ProfileId, CancellationToken.None);
+            await ReloadDetailAsync();
             await LoadProfileRefreshScheduleAsync();
         }
         catch (Exception ex)
@@ -525,35 +543,74 @@ else
     {
         var providers = _detail!.Profile.Providers;
         (providers[index], providers[index + offset]) = (providers[index + offset], providers[index]);
-        _providerOrderChanged = true;
+    }
+
+    // Putting back a provider that was removed in the same edit restores its status as well.
+    private void AddProvider(ProviderChoice choice) => _detail!.Profile.Providers.Add(
+        _savedProviders.FirstOrDefault(x => x.ProviderId == choice.ProviderId)
+        ?? new ProfileProviderInfoDto { ProviderId = choice.ProviderId, Name = choice.Name, Enabled = true });
+
+    /// <summary>What saving will do. Empty when nothing changed.</summary>
+    private List<string> DescribeProviderChanges()
+    {
+        var providers = _detail!.Profile.Providers;
+        var added = providers.Where(x => !_savedProviders.Contains(x)).Select(x => x.ProviderId).ToHashSet(StringComparer.Ordinal);
+        var removed = _savedProviders.Where(x => !providers.Contains(x)).ToList();
+        var result = new List<string>();
+
+        if (removed.Count > 0)
+            result.Add($"Channels from {Names(removed.Select(x => x.Name))} leave this lineup. Their mapping is kept in case you add the provider again.");
+        if (providers.Count == 0)
+        {
+            result.Add("Without a provider, this profile keeps its last lineup.");
+        }
+        else if (added.Count > 0 || removed.Count > 0)
+        {
+            var linked = providers.Select(x => x.ProviderId).ToHashSet(StringComparer.Ordinal);
+            var downloads = _providerChoices.Where(x => x.Enabled && x.NeedsDownload && linked.Contains(x.ProviderId)).Select(x => x.Name).ToList();
+            result.Add(downloads.Count > 0
+                ? $"Saving downloads {Names(downloads)}, which can take several minutes, then updates this lineup."
+                : "Saving updates this lineup from stored data. Nothing is downloaded.");
+        }
+
+        var kept = _savedProviders.Where(providers.Contains).ToList();
+        if (!providers.Where(kept.Contains).SequenceEqual(kept) || (added.Count > 0 && !added.Contains(providers[^1].ProviderId)))
+            result.Add(result.Count > 0
+                ? "Automatic channel numbers may change."
+                : "Automatic channel numbers may change. After saving, check them under Mapped in Channel Mapping, then build output. Until then, the next scheduled refresh also applies the new order.");
+
+        return result;
+
+        static string Names(IEnumerable<string> names) => string.Join(", ", names.Select(x => $"\"{x}\""));
     }
 
     private async Task ReloadDetailAsync()
     {
         _detail = await ProfilesService.GetProfileDetailAsync(ProfileId, CancellationToken.None);
-        _providerOrderChanged = false;
+        _savedProviders = _detail?.Profile.Providers.ToList() ?? [];
+        _providerChoices = await ProfilesService.GetProviderChoicesAsync(ProfileId, CancellationToken.None);
     }
 
-    private async Task SaveProviderOrderAsync()
+    private async Task SaveProvidersAsync()
     {
-        _savingProviderOrder = true;
+        _savingProviders = true;
         try
         {
-            var (found, error) = await ProfilesService.SetProviderOrderAsync(
+            var (found, error, updating) = await ProfilesService.SetProvidersAsync(
                 ProfileId, _detail!.Profile.Providers.Select(x => x.ProviderId).ToList(), CancellationToken.None);
             if (!found) error = "This profile no longer exists.";
             if (error is not null) { Snackbar.Add(error, Severity.Error); return; }
 
-            Snackbar.Add("Provider order saved. Build output to publish it.", Severity.Success);
+            Snackbar.Add(updating ? "Providers saved. The lineup is being updated." : "Providers saved. Build output to publish the change.", Severity.Success);
             await ReloadDetailAsync();
         }
         catch (Exception ex)
         {
-            Snackbar.Add($"Failed to save provider order: {ex.Message}", Severity.Error);
+            Snackbar.Add($"Failed to save providers: {ex.Message}", Severity.Error);
         }
         finally
         {
-            _savingProviderOrder = false;
+            _savingProviders = false;
         }
     }
 
@@ -588,7 +645,7 @@ else
 
         try
         {
-            _detail = await ProfilesService.GetProfileDetailAsync(ProfileId, CancellationToken.None);
+            await ReloadDetailAsync();
             await LoadProfileRefreshScheduleAsync();
         }
         catch (Exception ex)

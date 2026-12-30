@@ -9,6 +9,22 @@ namespace M3Undle.Web.Tests.Settings;
 public sealed class SnapshotRefreshQueueTests
 {
     [TestMethod]
+    public void RequestsWaitingTogether_AreMerged_NotDropped()
+    {
+        var merged = RefreshRequest.ForProfiles(["p1"])
+            .Merge(RefreshRequest.ForProfiles(["p2"], ["a"]))
+            .Merge(RefreshRequest.Build);
+
+        Assert.IsTrue(merged.ProfileIds.SetEquals(["p1", "p2"]));
+        Assert.IsTrue(merged.FetchProviderIds.SetEquals(["a"]));
+        Assert.IsTrue(merged.BuildAll);
+        Assert.IsFalse(merged.FetchAll);
+        Assert.IsFalse(merged.IsBuildOnly, "A build must not hide the profiles waiting for a download.");
+        Assert.IsTrue(merged.Merge(RefreshRequest.Full).FetchAll);
+        Assert.IsTrue(RefreshRequest.Build.IsBuildOnly);
+    }
+
+    [TestMethod]
     [Timeout(30_000, CooperativeCancellation = true)]
     public async Task QueueBuild_WhileARunIsInProgress_RunsAfterIt()
     {

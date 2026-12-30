@@ -37,6 +37,12 @@ public interface IRefreshTrigger
     void QueueRefresh() => TriggerRefresh();
 
     /// <summary>
+    /// Bring profiles up to date after their providers changed. Only a provider whose data is not stored yet,
+    /// or that is listed in <paramref name="fetchProviderIds"/>, is downloaded. Never lost, as <see cref="QueueBuild"/>.
+    /// </summary>
+    void QueueProfileUpdate(IReadOnlyCollection<string> profileIds, IReadOnlyCollection<string>? fetchProviderIds = null) => QueueRefresh();
+
+    /// <summary>
     /// Cancel the currently running refresh/build, if any.
     /// No-op if nothing is running.
     /// </summary>

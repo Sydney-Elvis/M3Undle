@@ -251,12 +251,12 @@ public sealed class ProviderPageServiceValidationTests
             CancellationToken.None);
 
         Assert.IsNotNull(provider, error);
-        CollectionAssert.AreEqual(new[] { "refresh" }, trigger.Queued);
+        Assert.AreEqual($"update {provider.AssociatedProfileIds.Single()} fetch {provider.ProviderId}", trigger.Queued.Single());
     }
 
     [TestMethod]
     [DataRow(true, false, "build")]
-    [DataRow(false, true, "refresh")]
+    [DataRow(false, true, "update  fetch provider-1")]
     [DataRow(true, true, "")]
     public async Task SetProviderEnabledAsync_QueuesTheRunTheLineupNeeds(bool before, bool after, string expected)
     {
@@ -270,8 +270,28 @@ public sealed class ProviderPageServiceValidationTests
     }
 
     [TestMethod]
-    [DataRow("profile-1", "profile-1,profile-2", "refresh")]
-    [DataRow("profile-1,profile-2", "profile-1", "build")]
+    public async Task UpdateProviderAsync_LinkedInTheEditThatChangedTheAddress_DownloadsIt()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        await SeedProviderAsync(fixture, enabled: true, ["profile-1"]);
+        var trigger = new TestRefreshTrigger();
+
+        var error = await CreateService(fixture.Services, trigger).UpdateProviderAsync("provider-1", new UpdateProviderRequest
+        {
+            Name = "Provider One",
+            PlaylistUrl = "https://example.test/moved.m3u",
+            Enabled = true,
+            TimeoutSeconds = 120,
+            AssociateToProfileIds = ["profile-1", "profile-2"],
+        }, CancellationToken.None);
+
+        Assert.IsNull(error);
+        Assert.AreEqual("update profile-2 fetch provider-1", trigger.Queued.Single());
+    }
+
+    [TestMethod]
+    [DataRow("profile-1", "profile-1,profile-2", "update profile-2 fetch ")]
+    [DataRow("profile-1,profile-2", "profile-1", "update profile-2 fetch ")]
     [DataRow("profile-1,profile-2", "profile-1,profile-2", "")]
     public async Task UpdateProviderAsync_ProfileLinksChanged_QueuesTheRunTheLineupNeeds(string before, string after, string expected)
     {
@@ -413,6 +433,8 @@ public sealed class ProviderPageServiceValidationTests
         public List<string> Queued { get; } = [];
         public void QueueBuild() => Queued.Add("build");
         public void QueueRefresh() => Queued.Add("refresh");
+        public void QueueProfileUpdate(IReadOnlyCollection<string> profileIds, IReadOnlyCollection<string>? fetchProviderIds = null)
+            => Queued.Add($"update {string.Join(' ', profileIds)} fetch {string.Join(' ', fetchProviderIds ?? [])}");
         public void CancelRefresh() => IsRefreshing = false;
     }
 }
