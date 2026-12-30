@@ -37,7 +37,8 @@ public static class XmltvMerger
         using (var text = new StringWriter(output))
         using (var writer = XmlWriter.Create(text, new XmlWriterSettings { Indent = false }))
         {
-            writer.WriteStartDocument();
+            // Guides are stored and served as UTF-8. WriteStartDocument would declare the StringWriter's UTF-16.
+            writer.WriteProcessingInstruction("xml", "version=\"1.0\" encoding=\"utf-8\"");
             writer.WriteStartElement("tv");
             writer.WriteAttributeString("generator-info-name", "M3Undle");
 
@@ -62,7 +63,6 @@ public static class XmltvMerger
             }
 
             writer.WriteEndElement();
-            writer.WriteEndDocument();
         }
 
         return output.ToString();

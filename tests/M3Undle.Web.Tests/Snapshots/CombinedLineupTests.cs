@@ -298,6 +298,15 @@ public sealed class CombinedLineupTests
         Assert.IsFalse(merged.Contains("Y two") || merged.Contains("First X") || merged.Contains("Second Y"));
     }
 
+    [TestMethod]
+    public void CombinedGuides_DeclareTheEncodingTheyAreStoredIn()
+    {
+        const string guide = "<tv><channel id=\"x\"><display-name>Télé</display-name></channel></tv>";
+
+        foreach (var combined in new[] { XmltvMerger.Merge([guide, guide]), XmltvMerger.Filter(guide, new HashSet<string> { "x" }) })
+            StringAssert.StartsWith(combined, "<?xml version=\"1.0\" encoding=\"utf-8\"?><tv ");
+    }
+
     private sealed class TwoProviders(Fixtures.TestFixture fixture, string directory) : IAsyncDisposable
     {
         public Fixtures.TestFixture Fixture { get; } = fixture;
