@@ -264,6 +264,31 @@ internal sealed class ProfilesPageService(
         return result;
     }
 
+    /// <summary>
+    /// Sets the order of a profile's providers. It can move automatic channel numbers, so it is not
+    /// published here: the next build or refresh applies it. Returns a message when it is not acceptable.
+    /// </summary>
+    public async Task<(bool Found, string? Error)> SetProviderOrderAsync(
+        string profileId, IReadOnlyList<string> providerIds, CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+
+        if (!await db.Profiles.AnyAsync(x => x.ProfileId == profileId, ct))
+            return (false, null);
+
+        var links = await db.ProfileProviders.Where(x => x.ProfileId == profileId).ToListAsync(ct);
+        if (providerIds.Count != links.Count || !links.Select(x => x.ProviderId).ToHashSet(StringComparer.Ordinal).SetEquals(providerIds))
+            return (true, "The order must list each provider linked to this profile once. Reload and try again.");
+
+        var order = providerIds.Index().ToDictionary(x => x.Item, x => x.Index + 1, StringComparer.Ordinal);
+        foreach (var link in links)
+            link.Priority = order[link.ProviderId];
+
+        await db.SaveChangesAsync(ct);
+        return (true, null);
+    }
+
     public async Task<ProfileDetailDto?> GetProfileDetailAsync(string profileId, CancellationToken ct)
     {
         await using var scope = scopeFactory.CreateAsyncScope();
@@ -316,6 +341,8 @@ internal sealed class ProfilesPageService(
             .AsNoTracking()
             .Where(pp => profileIds.Contains(pp.ProfileId))
             .OrderBy(pp => pp.Priority)
+            .ThenBy(pp => pp.Provider.CreatedUtc)
+            .ThenBy(pp => pp.ProviderId)
             .Select(pp => new
             {
                 pp.ProfileId,

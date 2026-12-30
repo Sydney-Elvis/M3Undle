@@ -714,9 +714,12 @@ public sealed class SnapshotBuilder(
         bool IncludeSeries,
         IReadOnlyList<ParsedProviderChannel> CatalogChannels);
 
+    /// <summary>A published channel kept in the lineup by a backup, and the provider channel standing in for it.</summary>
+    internal sealed record HeldChannel(ChannelIndexEntry Entry, string SourceProviderChannelId);
+
     internal sealed record LiveBuildInputs(
         List<ProviderSelection> Selections,
-        List<ChannelIndexEntry> Held,
+        List<HeldChannel> Held,
         bool AnythingIncluded);
 
     /// <summary>
@@ -865,22 +868,19 @@ public sealed class SnapshotBuilder(
         var numbering = new NumberingState(selections
             .SelectMany(x => x.Pending)
             .Select(x => x.ExplicitNumber)
-            .Concat(held.Select(x => x.TvgChno))
+            .Concat(held.Select(x => x.Entry.TvgChno))
             .OfType<int>());
 
         var channelIndex = GroupTogether(selections
             .SelectMany(x => NumberChannels(x.Pending, x.IncludedGroups, profileId, x.ProviderId, numbering))
-            .Concat(held));
+            .Concat(held.Select(x => x.Entry)));
 
         return channelIndex;
     }
 
     /// <summary>The order providers appear in a combined lineup.</summary>
     internal static IEnumerable<Provider> InLineupOrder(IEnumerable<ProfileProvider> links) =>
-        links.OrderBy(x => x.Priority)
-            .ThenBy(x => x.Provider.CreatedUtc)
-            .ThenBy(x => x.ProviderId, StringComparer.Ordinal)
-            .Select(x => x.Provider);
+        ProfileProviderLinks.InOrder(links).Select(x => x.Provider);
 
     private async Task<(bool Succeeded, string? ErrorSummary, string? ChangeClass)> BuildSnapshotFromDbAsync(
         string profileId,
@@ -1111,7 +1111,7 @@ public sealed class SnapshotBuilder(
     /// or deleted) but which have a source that is. They keep the name, number, group and guide ID they
     /// were last published with.
     /// </summary>
-    private static async Task<List<ChannelIndexEntry>> LoadHeldChannelsAsync(
+    private static async Task<List<HeldChannel>> LoadHeldChannelsAsync(
         ApplicationDbContext db,
         string profileId,
         IReadOnlySet<string> contributing,
@@ -1136,7 +1136,7 @@ public sealed class SnapshotBuilder(
             .Select(x => x.ProviderChannelId)
             .ToListAsync(cancellationToken)).ToHashSet(StringComparer.Ordinal);
 
-        var held = new List<ChannelIndexEntry>();
+        var held = new List<HeldChannel>();
         foreach (var row in rows.OrderBy(x => x.ChannelNumber ?? int.MaxValue).ThenBy(x => x.DisplayName, StringComparer.Ordinal))
         {
             if (liveChannelIds.Contains(row.OriginProviderChannelId!)
@@ -1151,7 +1151,7 @@ public sealed class SnapshotBuilder(
             if (source is null)
                 continue;
 
-            held.Add(new ChannelIndexEntry(
+            held.Add(new HeldChannel(new ChannelIndexEntry(
                 StreamKey: key.Value,
                 DisplayName: row.DisplayName,
                 TvgId: row.TvgId,
@@ -1163,7 +1163,7 @@ public sealed class SnapshotBuilder(
                 StreamUrl: source.ProviderChannel.StreamUrl,
                 ProviderId: source.ProviderId,
                 ChannelId: row.ChannelId,
-                PlacementKey: row.PlacementKey));
+                PlacementKey: row.PlacementKey), source.ProviderChannelId));
         }
 
         return held;
@@ -1172,18 +1172,20 @@ public sealed class SnapshotBuilder(
     private async Task<string> CompileProfileGuideAsync(
         string profileId,
         IReadOnlyList<ProfileInput> inputs,
-        IReadOnlyList<ChannelIndexEntry> held,
+        IReadOnlyList<HeldChannel> held,
         CancellationToken cancellationToken)
     {
         var guides = new List<string>();
         foreach (var input in inputs)
         {
             guides.Add(await CompileEpgAsync(
-                input.Provider, profileId, input.Epg, keepOnlyOwnChannels: inputs.Count > 1, Stopwatch.StartNew(), cancellationToken));
+                input.Provider, profileId, input.Epg,
+                held.Where(x => x.Entry.ProviderId == input.Provider.ProviderId).ToList(),
+                keepOnlyOwnChannels: inputs.Count > 1 || held.Count > 0, Stopwatch.StartNew(), cancellationToken));
         }
 
-        // A held channel's own guide sources may be gone, so keep what was last published for it.
-        var heldIds = held.Select(x => x.TvgId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        // The backup may have no guide for a held channel, so what was last published for it comes last.
+        var heldIds = held.Select(x => x.Entry.TvgId).OfType<string>().ToHashSet(StringComparer.Ordinal);
         if (heldIds.Count > 0
             && await GetPreviousActiveXmltvPathAsync(profileId, cancellationToken) is { } previous
             && File.Exists(previous))
@@ -1689,6 +1691,7 @@ public sealed class SnapshotBuilder(
         Provider provider,
         string profileId,
         EpgData data,
+        IReadOnlyList<HeldChannel> held,
         bool keepOnlyOwnChannels,
         Stopwatch sw,
         CancellationToken cancellationToken)
@@ -1823,6 +1826,13 @@ public sealed class SnapshotBuilder(
                 ch.LogoUrl,
                 prevChannelNumbers.TryGetValue(ch.ProviderChannelId, out var n) ? n : null))
             .ToList();
+
+        // A held channel takes its backup's programmes under the guide ID clients already know.
+        var ownIds = outputChannels.Select(x => x.TvgId).ToHashSet(StringComparer.Ordinal);
+        outputChannels.AddRange(held
+            .Where(x => !string.IsNullOrWhiteSpace(x.Entry.TvgId) && ownIds.Add(x.Entry.TvgId))
+            .Select(x => new OutputChannel(
+                x.SourceProviderChannelId, x.Entry.TvgId!, x.Entry.DisplayName, x.Entry.LogoUrl, x.Entry.TvgChno)));
 
         // Compile
         var (compiledXml, report) = epgCompiler.Compile(outputChannels, sources, catalogues, mappingLookup);

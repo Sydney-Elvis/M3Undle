@@ -14,6 +14,15 @@ public static class ProfileProviderLinks
     public readonly record struct Changes(bool Added, bool Removed);
 
     /// <summary>
+    /// The order of one profile's providers. Older installs often have equal priorities, so ties need a
+    /// fixed rule. The links must be loaded with their provider.
+    /// </summary>
+    public static IEnumerable<ProfileProvider> InOrder(IEnumerable<ProfileProvider> links) =>
+        links.OrderBy(x => x.Priority)
+            .ThenBy(x => x.Provider.CreatedUtc)
+            .ThenBy(x => x.ProviderId, StringComparer.Ordinal);
+
+    /// <summary>
     /// Brings published lineups in line with an edited provider. Newly linked or enabled providers need a
     /// fetch, because group choices are set up while syncing; a provider that leaves only needs a build.
     /// </summary>

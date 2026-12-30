@@ -113,6 +113,67 @@ public sealed class CombinedLineupTests
     }
 
     [TestMethod]
+    [DataRow(true, "Fresh from the backup", DisplayName = "backup has a guide")]
+    [DataRow(false, "Last published", DisplayName = "backup has no guide")]
+    public async Task PrimaryGone_GuideComesFromTheBackup_UnderThePublishedId(bool backupHasGuide, string expected)
+    {
+        await using var test = await TwoProviders.CreateAsync();
+        await test.PublishBothAsync();
+        await test.AssignBackupAsync((await test.ReadLineupAsync()).Single(x => x.DisplayName == "Alpha").ChannelId!, "Alpha", "Bravo");
+
+        string publishedId;
+        await using (var db = test.Fixture.CreateDbContext())
+        {
+            // Give the two channels different guide IDs, as two providers would.
+            await db.ProviderChannels.Where(x => x.DisplayName == "Bravo").ExecuteUpdateAsync(s => s.SetProperty(x => x.TvgId, "bravo.b"));
+            publishedId = "alpha.a";
+            await db.CanonicalChannels.Where(x => x.DisplayName == "Alpha").ExecuteUpdateAsync(s => s.SetProperty(x => x.TvgId, publishedId));
+            // Only the held channel is published, so nothing else brings the backup's guide in.
+            await db.ProfileGroupFilters.Where(x => x.ProviderGroup.ProviderId == "provider-b").ExecuteUpdateAsync(s => s.SetProperty(x => x.Decision, "exclude"));
+            await db.Providers.Where(x => x.ProviderId == "provider-a").ExecuteUpdateAsync(s => s.SetProperty(x => x.Enabled, false));
+            await File.WriteAllTextAsync((await db.Snapshots.SingleAsync(x => x.Status == "active")).XmltvPath, Guide(publishedId, "Last published"));
+            if (backupHasGuide)
+                await db.Providers.Where(x => x.ProviderId == "provider-b").ExecuteUpdateAsync(s => s.SetProperty(x => x.XmltvUrl, "http://provider-b.example.invalid/guide.xml"));
+        }
+
+        await test.BuildAsync(guide: Guide("bravo.b", "Fresh from the backup"));
+
+        await using var verify = test.Fixture.CreateDbContext();
+        var guide = System.Xml.Linq.XDocument.Parse(await File.ReadAllTextAsync((await verify.Snapshots.SingleAsync(x => x.Status == "active")).XmltvPath));
+        CollectionAssert.AreEqual(new[] { publishedId }, guide.Descendants("channel").Select(x => x.Attribute("id")!.Value).ToArray());
+        CollectionAssert.AreEqual(
+            new[] { (publishedId, expected) },
+            guide.Descendants("programme").Select(x => (x.Attribute("channel")!.Value, x.Element("title")!.Value)).ToArray());
+    }
+
+    private static string Guide(string channelId, string title)
+    {
+        var start = DateTime.UtcNow.AddHours(-1);
+        return $"""
+            <tv><channel id="{channelId}"><display-name>{channelId}</display-name></channel>
+            <programme channel="{channelId}" start="{start:yyyyMMddHHmmss} +0000" stop="{start.AddHours(48):yyyyMMddHHmmss} +0000"><title>{title}</title></programme></tv>
+            """;
+    }
+
+    [TestMethod]
+    public async Task ProviderOrder_DecidesWhoIsNumberedFirst()
+    {
+        await using var test = await TwoProviders.CreateAsync();
+        await test.RefreshAsync(PrimaryPlaylist, BackupPlaylist);
+        await test.IncludeGroupsAsync("provider-a", autoNumberFrom: 100);
+        await test.IncludeGroupsAsync("provider-b", autoNumberFrom: 100);
+        var before = await test.BuildAsync();
+        Assert.AreEqual(100, before.Single(x => x.DisplayName == "Alpha").TvgChno);
+
+        await using (var db = test.Fixture.CreateDbContext())
+            await db.ProfileProviders.Where(x => x.ProviderId == "provider-a").ExecuteUpdateAsync(s => s.SetProperty(x => x.Priority, 9));
+        var after = await test.BuildAsync();
+
+        Assert.AreEqual(100, after.Single(x => x.DisplayName == "Bravo").TvgChno);
+        CollectionAssert.AreEquivalent(before.Select(x => (x.DisplayName, x.StreamKey)).ToArray(), after.Select(x => (x.DisplayName, x.StreamKey)).ToArray());
+    }
+
+    [TestMethod]
     public async Task BackupInAnExcludedGroup_StaysSynced_AndOutOfTheLineup()
     {
         await using var test = await TwoProviders.CreateAsync();
@@ -314,10 +375,10 @@ public sealed class CombinedLineupTests
             await db.SaveChangesAsync();
         }
 
-        public async Task<List<ChannelIndexEntry>> BuildAsync()
+        public async Task<List<ChannelIndexEntry>> BuildAsync(string guide = "")
         {
             await using (var db = Fixture.CreateDbContext())
-                await Fixtures.CreateBuilder(db, HttpStatusCode.OK, "", directory).BuildOnlyAsync(CancellationToken.None);
+                await Fixtures.CreateBuilder(db, HttpStatusCode.OK, guide, directory).BuildOnlyAsync(CancellationToken.None);
 
             return await ReadLineupAsync();
         }

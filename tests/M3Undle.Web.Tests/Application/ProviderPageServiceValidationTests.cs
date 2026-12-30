@@ -241,6 +241,20 @@ public sealed class ProviderPageServiceValidationTests
     }
 
     [TestMethod]
+    public async Task CreateProviderAsync_WhileARefreshIsRunning_StillQueuesItsOwn()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        var trigger = new TestRefreshTrigger(isRefreshing: true);
+
+        var (provider, error) = await CreateService(fixture.Services, trigger).CreateProviderAsync(
+            new CreateProviderRequest { Name = "Second", PlaylistUrl = "https://example.test/playlist.m3u", TimeoutSeconds = 120 },
+            CancellationToken.None);
+
+        Assert.IsNotNull(provider, error);
+        CollectionAssert.AreEqual(new[] { "refresh" }, trigger.Queued);
+    }
+
+    [TestMethod]
     [DataRow(true, false, "build")]
     [DataRow(false, true, "refresh")]
     [DataRow(true, true, "")]

@@ -10,6 +10,7 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 
 - **Backup sources for live channels.** Use the button beside a channel under Mapped in Channel Mapping to choose backups from any provider linked to the profile, and put them in order. If the primary does not start, is at its stream limit or is cooling down, the next source plays through the same channel URL. This works for MPEG-TS and HLS playback. A stream that fails after it has started still only reconnects to the same source
 - API endpoints to list a profile's published channels and to read, search for and set their sources
+- **The order of a profile's providers can be changed** on its Profile page, or through the API. The first provider gets automatic channel numbers first. The new order is published by the next build or refresh
 
 ### Changed
 
@@ -18,6 +19,8 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 - Xtream stream and series IDs that collide no longer move when the lineup changes
 - **A provider can be added to a profile that already has one**, from Add Provider and Edit Provider. Edit Provider now shows every profile the provider is linked to; saving there used to keep only the first
 - **Disabling or deleting a provider updates the lineup straight away**, and enabling one or linking it to another profile starts a refresh. This publishes any other Channel Mapping changes that were waiting for a build. A profile with no enabled provider left keeps its last lineup
+- A channel kept in the lineup by its backup now shows the backup's guide, under the same guide ID, instead of only what was last published
+- Adding a provider while a refresh is running now refreshes it afterwards. It used to stay empty until the next refresh
 - An unexpectedly empty lineup is no longer published; the last one stays and a system event is raised
 
 - A live channel's stream URL is now kept once published, so a provider changing its address, credentials or a channel name no longer changes the URL your clients use. Renaming an output group keeps it too. A provider renaming one of its own groups still creates new channels

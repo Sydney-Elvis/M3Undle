@@ -94,6 +94,8 @@ A backup source plays when a channel's own source does not start. It can come fr
 
 The new order applies the next time someone tunes the channel. You do not need to build output, and the channel's URL, number and guide stay the same. A source marked **Unavailable** is skipped but kept, for example while its provider is disabled.
 
+If the channel's own provider is disabled or deleted, the channel stays in the lineup and its guide comes from the backup's provider. When that provider has no guide for it, the last published programmes are kept.
+
 See [When a channel does not start](../concepts/retry-failover-cooldowns.md#when-a-channel-does-not-start) for when M3Undle moves to the next source.
 
 ## Publish the changes

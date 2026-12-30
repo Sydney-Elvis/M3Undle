@@ -59,6 +59,12 @@ public sealed class ProfileDetailDto
     public List<ProfileSnapshotHistoryDto> History { get; set; } = [];
 }
 
+public sealed class SetProviderOrderRequest
+{
+    /// <summary>Every provider linked to the profile, first in the lineup first.</summary>
+    public List<string> ProviderIds { get; set; } = [];
+}
+
 public sealed class ProfileActiveResponse
 {
     public string ProfileId { get; set; } = string.Empty;

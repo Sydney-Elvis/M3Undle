@@ -29,6 +29,7 @@ public static class ProviderApiEndpoints
         profiles.MapPost("/{profileId}/select-all-channels", SelectAllChannelsAsync).WithSummary("Select all channels for a profile");
         profiles.MapPut("/{profileId}/active", SetProfileActiveAsync).WithSummary("Set the active profile");
         profiles.MapPatch("/{profileId}/enabled", SetProfileEnabledAsync).WithSummary("Enable or disable a profile");
+        profiles.MapPut("/{profileId}/provider-order", SetProviderOrderAsync).WithSummary("Set the order of a profile's providers");
         profiles.MapDelete("/{profileId}", DeleteProfileAsync).WithSummary("Delete a profile");
 
         var providers = app.MapGroup("/api/v1/providers");
@@ -218,6 +219,21 @@ public static class ProviderApiEndpoints
             GroupsUpdated = groupFilters.Count,
             ChannelsSelected = channelsSelected,
         });
+    }
+
+    private static async Task<Results<NoContent, NotFound, ValidationProblem>> SetProviderOrderAsync(
+        string profileId,
+        SetProviderOrderRequest request,
+        ProfilesPageService profiles,
+        CancellationToken cancellationToken)
+    {
+        var (found, error) = await profiles.SetProviderOrderAsync(profileId, request.ProviderIds, cancellationToken);
+        if (!found)
+            return TypedResults.NotFound();
+
+        return error is null
+            ? TypedResults.NoContent()
+            : TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["providerIds"] = [error] });
     }
 
     private static async Task<Results<Ok<ProfileActiveResponse>, NotFound, Conflict<string>>> SetProfileActiveAsync(
@@ -508,7 +524,7 @@ public static class ProviderApiEndpoints
         var linkedProfileId = profileIdsToApply.FirstOrDefault();
         if (!string.IsNullOrWhiteSpace(linkedProfileId))
             await AutoActivateProfileIfNoneAsync(db, refreshTrigger, eventBus, linkedProfileId, cancellationToken);
-        refreshTrigger.TriggerRefresh();
+        refreshTrigger.QueueRefresh();
 
         var dto = (await BuildProviderDtosAsync(db, [provider], cancellationToken)).Single();
 
@@ -635,7 +651,7 @@ public static class ProviderApiEndpoints
         var linkedProfileId = profileIdsToApply.FirstOrDefault();
         if (!string.IsNullOrWhiteSpace(linkedProfileId))
             await AutoActivateProfileIfNoneAsync(db, refreshTrigger, eventBus, linkedProfileId, cancellationToken);
-        refreshTrigger.TriggerRefresh();
+        refreshTrigger.QueueRefresh();
 
         var newDto = (await BuildProviderDtosAsync(db, [provider], cancellationToken)).Single();
         using var createScope = logger.BeginScope(new Dictionary<string, object> { ["EventType"] = "Provider" });

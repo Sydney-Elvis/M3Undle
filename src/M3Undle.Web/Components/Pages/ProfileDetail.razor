@@ -221,17 +221,23 @@ else
                         <thead>
                             <tr>
                                 <th><MudTooltip Text="Provider name" Placement="Placement.Top"><span style="cursor:help">Provider</span></MudTooltip></th>
-                                <th><MudTooltip Text="Order of precedence when multiple providers are linked — lower number wins" Placement="Placement.Top"><span style="cursor:help">Priority</span></MudTooltip></th>
+                                <th><MudTooltip Text="Order in the lineup. Automatic channel numbers are given to the first provider first" Placement="Placement.Top"><span style="cursor:help">Order</span></MudTooltip></th>
                                 <th><MudTooltip Text="When the provider's playlist subscription expires" Placement="Placement.Top"><span style="cursor:help">Expires</span></MudTooltip></th>
                                 <th><MudTooltip Text="Current health based on the most recent fetch attempt" Placement="Placement.Top"><span style="cursor:help">Status</span></MudTooltip></th>
+                                @if (profile.Providers.Count > 1)
+                                {
+                                    <th></th>
+                                }
                             </tr>
                         </thead>
                         <tbody>
-                            @foreach (var p in profile.Providers)
+                            @for (var i = 0; i < profile.Providers.Count; i++)
                             {
-                                <tr style="cursor:pointer" @onclick="@(() => Nav.NavigateTo($"providers?provider={p.ProviderId}"))">
+                                var index = i;
+                                var p = profile.Providers[i];
+                                <tr @key="p.ProviderId" style="cursor:pointer" @onclick="@(() => Nav.NavigateTo($"providers?provider={p.ProviderId}"))">
                                     <td>@p.Name</td>
-                                    <td>@p.Priority</td>
+                                    <td>@(index + 1)</td>
                                     <td>
                                         @if (!p.PlaylistExpiresUtc.HasValue)
                                         {
@@ -275,10 +281,37 @@ else
                                             <StatusChip Label="OK" Color="Color.Success" />
                                         }
                                     </td>
+                                    @if (profile.Providers.Count > 1)
+                                    {
+                                        <td style="white-space:nowrap; text-align:right;" @onclick:stopPropagation="true">
+                                            <MudTooltip Text="Move up" Arrow="true">
+                                                <MudIconButton Icon="@Icons.Material.Filled.ArrowUpward" Size="Size.Small" aria-label="Move up"
+                                                               Disabled="@(index == 0 || _savingProviderOrder)" OnClick="@(() => MoveProvider(index, -1))" />
+                                            </MudTooltip>
+                                            <MudTooltip Text="Move down" Arrow="true">
+                                                <MudIconButton Icon="@Icons.Material.Filled.ArrowDownward" Size="Size.Small" aria-label="Move down"
+                                                               Disabled="@(index == profile.Providers.Count - 1 || _savingProviderOrder)" OnClick="@(() => MoveProvider(index, 1))" />
+                                            </MudTooltip>
+                                        </td>
+                                    }
                                 </tr>
                             }
                         </tbody>
                     </MudSimpleTable>
+
+                    @if (_providerOrderChanged)
+                    {
+                        <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mt-3">
+                            Automatic channel numbers may change. After saving, check them under Mapped in Channel Mapping, then build output.
+                            Until then, the next scheduled refresh also applies the new order.
+                        </MudAlert>
+                        <MudStack Row="true" Justify="Justify.FlexEnd" Class="mt-2">
+                            <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_savingProviderOrder" OnClick="ReloadDetailAsync">Cancel</MudButton>
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="_savingProviderOrder" OnClick="SaveProviderOrderAsync">
+                                @(_savingProviderOrder ? "Saving..." : "Save Order")
+                            </MudButton>
+                        </MudStack>
+                    }
                 }
             </MudPaper>
         </MudItem>
@@ -455,6 +488,8 @@ else
     private string? _loadError;
     private bool _loadingRefreshSchedule;
     private bool _savingRefreshSchedule;
+    private bool _providerOrderChanged;
+    private bool _savingProviderOrder;
     private bool _profileScheduleOverride;
     private string _profileScheduleKind = "6h";
     private bool _profileStartupCatchup = true;
@@ -483,6 +518,42 @@ else
         catch (Exception ex)
         {
             Snackbar.Add($"Failed to set profile active: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private void MoveProvider(int index, int offset)
+    {
+        var providers = _detail!.Profile.Providers;
+        (providers[index], providers[index + offset]) = (providers[index + offset], providers[index]);
+        _providerOrderChanged = true;
+    }
+
+    private async Task ReloadDetailAsync()
+    {
+        _detail = await ProfilesService.GetProfileDetailAsync(ProfileId, CancellationToken.None);
+        _providerOrderChanged = false;
+    }
+
+    private async Task SaveProviderOrderAsync()
+    {
+        _savingProviderOrder = true;
+        try
+        {
+            var (found, error) = await ProfilesService.SetProviderOrderAsync(
+                ProfileId, _detail!.Profile.Providers.Select(x => x.ProviderId).ToList(), CancellationToken.None);
+            if (!found) error = "This profile no longer exists.";
+            if (error is not null) { Snackbar.Add(error, Severity.Error); return; }
+
+            Snackbar.Add("Provider order saved. Build output to publish it.", Severity.Success);
+            await ReloadDetailAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Failed to save provider order: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _savingProviderOrder = false;
         }
     }
 
