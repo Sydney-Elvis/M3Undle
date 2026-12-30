@@ -26,6 +26,8 @@ public sealed class UpstreamStreamConnector(
 {
     private readonly ReconnectOptions _reconnectOptions = reconnectOptions.Value;
     private readonly GeneratedHlsOptions _hlsOptions = hlsOptions.Value;
+    private const string QuickStartAnalyzeMicroseconds = "2000000";
+
     private readonly CleanRelayOptions _cleanRelayOptions = cleanRelayOptions.Value;
 
     public async Task<UpstreamConnection> ConnectAsync(
@@ -96,7 +98,8 @@ public sealed class UpstreamStreamConnector(
                 source.DisplayName,
                 relayDecision.ProviderRelayPolicy,
                 relayDecision.Reason);
-            var cleanRelayConnection = await TryFfmpegCleanRemuxRelayAsync(effectiveStreamUrl, provider, source.DisplayName, relayDecision, ct);
+            var cleanRelayConnection = await TryFfmpegCleanRemuxRelayAsync(
+                effectiveStreamUrl, provider, source.DisplayName, relayDecision, quickStart: source.StartupBudget is not null, ct);
             if (cleanRelayConnection is not null)
                 return cleanRelayConnection;
 
@@ -360,6 +363,7 @@ public sealed class UpstreamStreamConnector(
         Provider provider,
         string displayName,
         StreamRelayPolicyDecision relayDecision,
+        bool quickStart,
         CancellationToken ct)
     {
         var ffmpegPath = ResolveCleanRelayFfmpegPath();
@@ -384,6 +388,7 @@ public sealed class UpstreamStreamConnector(
             relayDescription: "clean remux relay",
             includeCleanRepairFlags: true,
             isHlsInput: false,
+            quickStart: quickStart,
             ct: ct);
     }
 
@@ -405,7 +410,8 @@ public sealed class UpstreamStreamConnector(
         bool isHlsInput,
         CancellationToken ct,
         string? relayPolicy = null,
-        string? relayDecisionReason = null)
+        string? relayDecisionReason = null,
+        bool quickStart = false)
     {
         if (string.IsNullOrWhiteSpace(ffmpegPath))
             return null;
@@ -513,6 +519,18 @@ public sealed class UpstreamStreamConnector(
             info.ArgumentList.Add("ALL");
         }
 
+        // A source with a time limit is given up on, and cooled down, when nothing arrives in time.
+        // FFmpeg analyzes 5 seconds or more of MPEG-TS by default and then drops everything up to the
+        // next keyframe, so a healthy source sending in real time would miss the limit. Two seconds
+        // still finds audio that starts about a second behind the video. The direct relay does not
+        // wait for a keyframe either.
+        quickStart = quickStart && !inputIsHls;
+        if (quickStart)
+        {
+            info.ArgumentList.Add("-analyzeduration");
+            info.ArgumentList.Add(QuickStartAnalyzeMicroseconds);
+        }
+
         info.ArgumentList.Add("-i");
         info.ArgumentList.Add(inputUrl);
         // For HLS inputs, omit -map entirely: FFmpeg's default stream selection picks the best
@@ -528,6 +546,8 @@ public sealed class UpstreamStreamConnector(
         }
         info.ArgumentList.Add("-c");
         info.ArgumentList.Add("copy");
+        if (quickStart)
+            info.ArgumentList.Add("-copyinkf");
         info.ArgumentList.Add("-muxpreload");
         info.ArgumentList.Add("0");
         info.ArgumentList.Add("-muxdelay");
@@ -666,90 +686,6 @@ public sealed class UpstreamStreamConnector(
         catch
         {
             return null;
-        }
-    }
-
-    private sealed class PrefixedStream(ReadOnlyMemory<byte> prefix, Stream inner) : Stream
-    {
-        private ReadOnlyMemory<byte> _prefix = prefix;
-        private readonly Stream _inner = inner;
-        private int _prefixOffset;
-
-        public override bool CanRead => true;
-
-        public override bool CanSeek => false;
-
-        public override bool CanWrite => false;
-
-        public override long Length => throw new NotSupportedException();
-
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
-
-        public override void Flush() => throw new NotSupportedException();
-
-        public override int Read(byte[] buffer, int offset, int count)
-        {
-            ArgumentNullException.ThrowIfNull(buffer);
-            ArgumentOutOfRangeException.ThrowIfNegative(offset);
-            ArgumentOutOfRangeException.ThrowIfNegative(count);
-
-            if (buffer.Length - offset < count)
-                throw new ArgumentException("Offset and count must refer to a valid range in the buffer.");
-
-            if (_prefixOffset < _prefix.Length)
-            {
-                var bytesToCopy = Math.Min(count, _prefix.Length - _prefixOffset);
-                _prefix.Span.Slice(_prefixOffset, bytesToCopy).CopyTo(buffer.AsSpan(offset, bytesToCopy));
-                _prefixOffset += bytesToCopy;
-                return bytesToCopy;
-            }
-
-            return _inner.Read(buffer, offset, count);
-        }
-
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
-        {
-            ArgumentNullException.ThrowIfNull(buffer);
-            ArgumentOutOfRangeException.ThrowIfNegative(offset);
-            ArgumentOutOfRangeException.ThrowIfNegative(count);
-
-            if (buffer.Length - offset < count)
-                throw new ArgumentException("Offset and count must refer to a valid range in the buffer.");
-
-            return ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
-        }
-
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-        {
-            if (_prefixOffset < _prefix.Length)
-            {
-                var bytesToCopy = Math.Min(buffer.Length, _prefix.Length - _prefixOffset);
-                _prefix.Span.Slice(_prefixOffset, bytesToCopy).CopyTo(buffer.Span[..bytesToCopy]);
-                _prefixOffset += bytesToCopy;
-                return ValueTask.FromResult(bytesToCopy);
-            }
-
-            return _inner.ReadAsync(buffer, cancellationToken);
-        }
-
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-
-        public override ValueTask DisposeAsync() => _inner.DisposeAsync();
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing)
-                _inner.Dispose();
-
-            base.Dispose(disposing);
         }
     }
 }

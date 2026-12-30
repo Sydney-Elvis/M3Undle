@@ -28,7 +28,7 @@ Opening a profile shows:
 
 - **Identity** — name, creation date, and the earliest provider expiry among its linked providers (if any is within 30 days, it's called out in warning/error color).
 - **Published Output** — live/movie/series counts and last-published time, or a prompt to link a provider / trigger a refresh if there's nothing published yet. The same removed/pending-review/empty-output alerts as the list view appear here too.
-- **Providers** — a table of linked providers with priority (lower number wins when providers overlap), expiry, and current fetch status. A **Manage** link jumps to the Providers page. Click a row to open that provider.
+- **Providers** — a table of linked providers with their order in the lineup, expiry, and current fetch status. With more than one provider, use the arrows and **Save Order** to change it. The first provider gets automatic channel numbers first, so numbers may move. Check them under **Mapped** in Channel Mapping, then build output. Stream URLs do not change. A **Manage** link jumps to the Providers page. Click a row to open that provider.
 - **Refresh Schedule** — see below.
 - **Published History** — every past snapshot build for this profile: date, status (active / archived / failed), live/movie/series counts, and the size of the change versus the previous snapshot. This is where to check what a given refresh actually changed, or find when a channel count shifted.
 

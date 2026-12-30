@@ -10,7 +10,7 @@ namespace M3Undle.Web.Tests.Persistence;
 public sealed class SchemaConstraintTests
 {
     [TestMethod]
-    public async Task CanonicalChannelNumber_IsUniquePerProfile()
+    public async Task CanonicalChannel_OriginAndPlacement_AreUniquePerProfile()
     {
         await using var fixture = await CreateFixtureAsync();
         await using var db = fixture.CreateDbContext();
@@ -18,8 +18,16 @@ public sealed class SchemaConstraintTests
         var profile = NewProfile("profile-1");
         db.Profiles.Add(profile);
 
+        // Numbers are only a record of what was published, and rows without an origin are unrestricted.
         db.CanonicalChannels.Add(NewCanonical("channel-1", profile.ProfileId, 100));
         db.CanonicalChannels.Add(NewCanonical("channel-2", profile.ProfileId, 100));
+        await db.SaveChangesAsync();
+
+        var first = NewCanonical("channel-3", profile.ProfileId, 101);
+        var second = NewCanonical("channel-4", profile.ProfileId, 102);
+        first.OriginProviderChannelId = second.OriginProviderChannelId = "pc-1";
+        first.PlacementKey = second.PlacementKey = "lineup";
+        db.CanonicalChannels.AddRange(first, second);
 
         await AssertDbUpdateExceptionAsync(() => db.SaveChangesAsync());
     }

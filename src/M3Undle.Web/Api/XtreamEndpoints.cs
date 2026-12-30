@@ -119,7 +119,10 @@ public static class XtreamEndpoints
         // Resolve the snapshot's bijective key→ID assignment once. The same assignment backs
         // path-auth streaming (ID→key), so every ID advertised here resolves back to its channel.
         var streamIdAssignment = streamIdCache.GetAssignment(
-            lineup.SnapshotId, lineup.Channels.Select(c => c.StreamKey));
+            lineup.SnapshotId, lineup.Channels.Select(c => c.StreamKey),
+            await XtreamIdReservations.LoadAsync(db, access.Binding.ActiveProfileId, XtreamIdReservations.StreamKind, cancellationToken));
+        var seriesReservations = await XtreamIdReservations.LoadAsync(
+            db, access.Binding.ActiveProfileId, XtreamIdReservations.SeriesKind, cancellationToken);
         var streamIds = streamIdAssignment.KeyToId;
 
         return action switch
@@ -130,8 +133,8 @@ public static class XtreamEndpoints
             "get_live_streams"      => BuildStreamsResult(context, form, lineup, "live", streamIds),
             "get_vod_streams"       => BuildStreamsResult(context, form, lineup, "vod", streamIds),
             "get_vod_info"          => BuildVodInfoResult(context, form, lineup, streamIdAssignment),
-            "get_series"            => BuildSeriesListResult(context, form, lineup),
-            "get_series_info"       => BuildSeriesInfoResult(context, form, lineup, streamIds),
+            "get_series"            => BuildSeriesListResult(context, form, lineup, seriesReservations),
+            "get_series_info"       => BuildSeriesInfoResult(context, form, lineup, streamIds, seriesReservations),
             _               => Results.Json(Array.Empty<object>(), JsonOptions),
         };
     }
@@ -349,13 +352,20 @@ public static class XtreamEndpoints
     /// Returns one entry per unique series title (grouped from individual episodes),
     /// matching how the standard Xtream Codes API serves the series list.
     /// </summary>
-    private static IResult BuildSeriesListResult(HttpContext context, IFormCollection? form, RenderedLineup lineup)
+    private static IResult BuildSeriesListResult(
+        HttpContext context,
+        IFormCollection? form,
+        RenderedLineup lineup,
+        IReadOnlyDictionary<string, int> reserved)
     {
         var categoryFilter = GetRequestValue(context.Request, form, "category_id");
         var added = ((DateTimeOffset)lineup.SnapshotCreatedUtc).ToUnixTimeSeconds().ToString();
 
         var seriesChannels = lineup.Channels
             .Where(c => c.ContentType == "series");
+
+        // Assigned over every series, so a category filter cannot give one a different ID.
+        var seriesIds = BuildSeriesIdAssignment(seriesChannels.Select(SeriesTitle), reserved);
 
         if (!string.IsNullOrEmpty(categoryFilter))
             seriesChannels = seriesChannels.Where(c =>
@@ -364,7 +374,6 @@ public static class XtreamEndpoints
         var groups = seriesChannels
             .GroupBy(SeriesTitle)
             .ToArray();
-        var seriesIds = BuildSeriesIdAssignment(groups.Select(g => g.Key));
 
         var seriesList = groups
             .Select((g, i) =>
@@ -405,7 +414,8 @@ public static class XtreamEndpoints
         HttpContext context,
         IFormCollection? form,
         RenderedLineup lineup,
-        IReadOnlyDictionary<string, int> streamIds)
+        IReadOnlyDictionary<string, int> streamIds,
+        IReadOnlyDictionary<string, int> reserved)
     {
         var seriesIdParam = GetRequestValue(context.Request, form, "series_id");
         if (!int.TryParse(seriesIdParam, out var requestedSeriesId))
@@ -421,7 +431,7 @@ public static class XtreamEndpoints
             .Where(c => c.ContentType == "series")
             .GroupBy(SeriesTitle)
             .ToArray();
-        var seriesIds = BuildSeriesIdAssignment(groups.Select(g => g.Key));
+        var seriesIds = BuildSeriesIdAssignment(groups.Select(g => g.Key), reserved);
         var identity = seriesIds.IdToKey.GetValueOrDefault(requestedSeriesId)
             ?? seriesIds.LegacyIdToKey.GetValueOrDefault(requestedSeriesId);
         var match = identity is null
@@ -614,7 +624,8 @@ public static class XtreamEndpoints
         }
 
         var streamKey = streamIdCache.TryGetStreamKey(
-            lineup.SnapshotId, lineup.Channels.Select(c => c.StreamKey), numericId);
+            lineup.SnapshotId, lineup.Channels.Select(c => c.StreamKey), numericId,
+            await XtreamIdReservations.LoadAsync(db, access.Binding.ActiveProfileId, XtreamIdReservations.StreamKind, cancellationToken));
 
         if (streamKey is null)
         {
@@ -756,32 +767,9 @@ public static class XtreamEndpoints
                 }
             }
 
-            var generatedStreamUrl = resolved.SourceDescriptor.StreamUrl;
-            string? generatedRelaySecret = null;
-            string? parentStreamSessionId = null;
-            var parentSession = await channelSessionManager.TryGetOrCreateForGeneratedHlsAsync(
-                resolved.SourceDescriptor,
-                resolved.UseSharedSession,
-                cancellationToken);
-            if (parentSession is not null)
-            {
-                var sk = resolved.SourceDescriptor.SessionKey;
-                parentStreamSessionId = parentSession.SessionId;
-                generatedStreamUrl =
-                    $"http://127.0.0.1:{context.Connection.LocalPort}/internal/relay/{Uri.EscapeDataString(sk.ProviderId)}/{Uri.EscapeDataString(sk.ProviderChannelId)}.ts";
-                generatedRelaySecret = context.RequestServices.GetRequiredService<InternalRelaySecretService>().Secret;
-            }
-
-            var generatedSession = await generatedHlsSessionManager.CreateSessionAsync(
-                new GeneratedHlsSessionRequest(
-                    StreamUrl: generatedStreamUrl,
-                    DisplayName: resolved.SourceDescriptor.DisplayName,
-                    ProviderId: generatedRelaySecret is null ? resolved.SourceDescriptor.ProviderId : null,
-                    AdmissionKey: resolved.SourceDescriptor.SessionKey,
-                    InternalRelaySecret: generatedRelaySecret,
-                    ParentStreamSessionId: parentStreamSessionId,
-                    RequestedRoute: resolved.SourceDescriptor.RequestedRoute),
-                cancellationToken);
+            var generatedSession = await GeneratedHlsStarter.StartAsync(
+                context, resolved, resolved.UseSharedSession, channelSessionManager, generatedHlsSessionManager,
+                resolved.SourceDescriptor.RequestedRoute, cancellationToken);
 
             if (generatedSession is null)
             {
@@ -805,9 +793,10 @@ public static class XtreamEndpoints
             SubscriberConnection? subscriber = null;
             try
             {
-                var session = await channelSessionManager.GetOrCreateAsync(
-                    resolved.SourceDescriptor, cancellationToken);
-                subscriber = await session.AttachSubscriberAsync(context, cancellationToken);
+                var attachment = await channelSessionManager.AttachAsync(
+                    resolved.SourceDescriptor, resolved.Candidates, context, cancellationToken);
+                var session = attachment.Session;
+                subscriber = attachment.Subscriber;
                 generatedHlsSessionManager.NotifyDirectClientActive(
                     subscriber.RemoteIp,
                     subscriber.UserAgent,
@@ -980,12 +969,12 @@ public static class XtreamEndpoints
     private static async Task ServeXtreamExternalHlsManifestAsync(
         string streamId,
         HttpContext context,
+        ApplicationDbContext db,
         ILineupRenderer lineupRenderer,
         XtreamStreamIdCache streamIdCache,
         StreamRequestResolver streamRequestResolver,
         ChannelSessionManager channelSessionManager,
         GeneratedHlsSessionManager generatedHlsSessionManager,
-        InternalRelaySecretService internalRelaySecretService,
         HlsManifestRewriter hlsManifestRewriter,
         IOptions<StreamProxyOptions> streamProxyOptions,
         ILoggerFactory loggerFactory,
@@ -1013,7 +1002,8 @@ public static class XtreamEndpoints
         }
 
         var streamKey = streamIdCache.TryGetStreamKey(
-            lineup.SnapshotId, lineup.Channels.Select(c => c.StreamKey), numericId);
+            lineup.SnapshotId, lineup.Channels.Select(c => c.StreamKey), numericId,
+            await XtreamIdReservations.LoadAsync(db, access.Binding.ActiveProfileId, XtreamIdReservations.StreamKind, cancellationToken));
         if (streamKey is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -1046,37 +1036,12 @@ public static class XtreamEndpoints
         }
 
         var entry = resolved.Entry;
-        var source = resolved.SourceDescriptor;
-
-        var parentSession = await channelSessionManager.TryGetOrCreateForGeneratedHlsAsync(
-            source, useSharedSession: true, cancellationToken);
-
-        string generatedStreamUrl = source.StreamUrl;
-        string? generatedRelaySecret = null;
-        string? parentStreamSessionId = null;
-
-        if (parentSession is not null)
-        {
-            var sk = source.SessionKey;
-            parentStreamSessionId = parentSession.SessionId;
-            generatedStreamUrl =
-                $"http://127.0.0.1:{context.Connection.LocalPort}/internal/relay/{Uri.EscapeDataString(sk.ProviderId)}/{Uri.EscapeDataString(sk.ProviderChannelId)}.ts";
-            generatedRelaySecret = internalRelaySecretService.Secret;
-        }
-
-        var generatedSession = await generatedHlsSessionManager.CreateSessionAsync(
-            new GeneratedHlsSessionRequest(
-                StreamUrl: generatedStreamUrl,
-                DisplayName: source.DisplayName,
-                ProviderId: generatedRelaySecret is null ? source.ProviderId : null,
-                AdmissionKey: source.SessionKey,
-                InternalRelaySecret: generatedRelaySecret,
-                ParentStreamSessionId: parentStreamSessionId,
-                RequestedRoute: context.Request.Path.Value ?? "/hls/xtream/manifest",
-                // The redirect seeds _from=ts when a burst client (Roku) asked for .ts
-                // and was auto-upgraded to HLS — surface that in the stream monitor.
-                UpgradedFromTs: string.Equals(context.Request.Query["_from"], "ts", StringComparison.Ordinal)),
-            cancellationToken);
+        var generatedSession = await GeneratedHlsStarter.StartAsync(
+            context, resolved, useSharedSession: true, channelSessionManager, generatedHlsSessionManager,
+            context.Request.Path.Value ?? "/hls/xtream/manifest", cancellationToken,
+            // The redirect seeds _from=ts when a burst client (Roku) asked for .ts
+            // and was auto-upgraded to HLS — surface that in the stream monitor.
+            upgradedFromTs: string.Equals(context.Request.Query["_from"], "ts", StringComparison.Ordinal));
 
         if (generatedSession is null)
         {
@@ -1084,7 +1049,7 @@ public static class XtreamEndpoints
                 "Xtream external HLS startup failed: channel={Channel} id={StreamId}",
                 entry.DisplayName, streamId);
             context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-            context.Response.Headers.Append("Retry-After", "5");
+            context.Response.Headers.TryAdd("Retry-After", "5");
             await context.Response.WriteAsync("HLS unavailable for this channel.", cancellationToken);
             return;
         }
@@ -1319,26 +1284,15 @@ public static class XtreamEndpoints
         return (int)(value & 0x7FFF_FFFF);
     }
 
-    private static string SeriesIdentity(string seriesName) => "series:" + seriesName;
+    private static string SeriesIdentity(string seriesName) => XtreamSeriesNaming.Identity(seriesName);
 
-    private static StreamIdAssignment BuildSeriesIdAssignment(IEnumerable<string> seriesNames) =>
-        XtreamStreamIdCache.BuildAssignment(seriesNames.Select(SeriesIdentity));
-
-    /// <summary>
-    /// Extracts the series title from an episode display name by stripping the
-    /// season/episode marker (e.g. "Believers (2020) S01 E01" → "Believers (2020)").
-    /// Falls back to the full display name when no marker is found.
-    /// </summary>
-    private static string ExtractSeriesName(string displayName)
-    {
-        var m = SeriesNameRegex.Match(displayName);
-        return m.Success ? m.Groups[1].Value.Trim() : displayName;
-    }
+    private static StreamIdAssignment BuildSeriesIdAssignment(
+        IEnumerable<string> seriesNames,
+        IReadOnlyDictionary<string, int> reserved) =>
+        XtreamStreamIdCache.BuildAssignment(seriesNames.Select(SeriesIdentity), reserved);
 
     private static string SeriesTitle(RenderedLineupChannel channel) =>
-        string.IsNullOrWhiteSpace(channel.TvgName)
-            ? ExtractSeriesName(channel.DisplayName)
-            : channel.TvgName.Trim();
+        XtreamSeriesNaming.Title(channel.TvgName, channel.DisplayName);
 
     /// <summary>
     /// Extracts the season and episode numbers from a display name.

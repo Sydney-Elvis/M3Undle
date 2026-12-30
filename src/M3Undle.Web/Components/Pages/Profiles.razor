@@ -46,6 +46,28 @@
                           Immediate="true"
                           MaxLength="100"
                           HelperText="Must be unique." />
+            @if (_providerChoices.Count > 0)
+            {
+                <div>
+                    <MudText Typo="Typo.subtitle2">Providers</MudText>
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                        The first one you tick comes first in the lineup. You can change this later on the profile.
+                    </MudText>
+                    @foreach (var choice in _providerChoices)
+                    {
+                        <div @key="choice.ProviderId">
+                            <MudCheckBox T="bool" Dense="true" Size="Size.Small" Disabled="_isCreating"
+                                         Value="@_createProviderIds.Contains(choice.ProviderId)"
+                                         ValueChanged="@(ticked => ToggleCreateProvider(choice.ProviderId, ticked))">
+                                @choice.Name
+                                <MudText Typo="Typo.caption" Color="Color.Secondary" Inline="true">
+                                    @(!choice.Enabled ? "disabled" : choice.NeedsDownload ? "will be downloaded, which can take several minutes" : "already downloaded")
+                                </MudText>
+                            </MudCheckBox>
+                        </div>
+                    }
+                </div>
+            }
             @if (_createError is not null)
             {
                 <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined">@_createError</MudAlert>
@@ -256,6 +278,8 @@ else
     private string? _activatingProfileId;
 
     private bool _createDialogOpen;
+    private List<ProviderChoice> _providerChoices = [];
+    private readonly List<string> _createProviderIds = [];
     private string _createName = string.Empty;
     private string? _createError;
     private bool _isCreating;
@@ -335,11 +359,21 @@ else
         }
     }
 
-    private void OpenCreateDialogAsync()
+    private async Task OpenCreateDialogAsync()
     {
         _createName = string.Empty;
         _createError = null;
+        _createProviderIds.Clear();
+        try { _providerChoices = await ProfilesService.GetProviderChoicesAsync(profileId: null, CancellationToken.None); }
+        catch (Exception ex) { _createError = $"Failed to load providers: {ex.Message}"; }
         _createDialogOpen = true;
+    }
+
+    private void ToggleCreateProvider(string providerId, bool ticked)
+    {
+        _createProviderIds.Remove(providerId);
+        if (ticked)
+            _createProviderIds.Add(providerId);
     }
 
     private void CloseCreateDialog()
@@ -367,6 +401,9 @@ else
 
             _createDialogOpen = false;
             Snackbar.Add($"Profile \"{created!.Name}\" created.", Severity.Success);
+            if (_createProviderIds.Count > 0
+                && (await ProfilesService.SetProvidersAsync(created.ProfileId, _createProviderIds, CancellationToken.None)).Error is { } linkError)
+                Snackbar.Add($"Its providers were not added: {linkError}", Severity.Error);
             await LoadAsync();
         }
         catch (Exception ex)

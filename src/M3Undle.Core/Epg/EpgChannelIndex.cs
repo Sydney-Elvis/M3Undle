@@ -9,13 +9,13 @@ public sealed class EpgChannelIndex
 {
     private readonly Dictionary<string, EpgChannelRecord> _byExactId;
     private readonly Dictionary<string, EpgChannelRecord> _byNormName;
-    private readonly IReadOnlyList<EpgChannelRecord> _all;
+    private readonly EpgFuzzyNameIndex _fuzzy;
 
     public EpgChannelIndex(IReadOnlyList<EpgChannelRecord> channels)
     {
         ArgumentNullException.ThrowIfNull(channels);
 
-        _all = channels;
+        _fuzzy = new EpgFuzzyNameIndex(channels);
         _byExactId = channels
             .GroupBy(c => c.XmltvChannelId, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
@@ -27,6 +27,6 @@ public sealed class EpgChannelIndex
     public EpgChannelMatch? FindBestMatch(EpgChannelMatchCandidate channel)
     {
         ArgumentNullException.ThrowIfNull(channel);
-        return EpgChannelMatcher.FindBestMatch(channel, _byExactId, _byNormName, _all);
+        return EpgChannelMatcher.FindBestMatch(channel, _byExactId, _byNormName, _fuzzy);
     }
 }

@@ -29,6 +29,8 @@ public static class ProviderApiEndpoints
         profiles.MapPost("/{profileId}/select-all-channels", SelectAllChannelsAsync).WithSummary("Select all channels for a profile");
         profiles.MapPut("/{profileId}/active", SetProfileActiveAsync).WithSummary("Set the active profile");
         profiles.MapPatch("/{profileId}/enabled", SetProfileEnabledAsync).WithSummary("Enable or disable a profile");
+        profiles.MapPut("/{profileId}/providers", SetProfileProvidersAsync).WithSummary("Set which providers a profile uses, in order");
+        profiles.MapPut("/{profileId}/provider-order", SetProviderOrderAsync).WithSummary("Set the order of a profile's providers");
         profiles.MapDelete("/{profileId}", DeleteProfileAsync).WithSummary("Delete a profile");
 
         var providers = app.MapGroup("/api/v1/providers");
@@ -220,6 +222,36 @@ public static class ProviderApiEndpoints
         });
     }
 
+    private static async Task<Results<NoContent, NotFound, ValidationProblem>> SetProfileProvidersAsync(
+        string profileId,
+        SetProfileProvidersRequest request,
+        ProfilesPageService profiles,
+        CancellationToken cancellationToken)
+    {
+        var (found, error, _) = await profiles.SetProvidersAsync(profileId, request.ProviderIds, cancellationToken);
+        if (!found)
+            return TypedResults.NotFound();
+
+        return error is null
+            ? TypedResults.NoContent()
+            : TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["providerIds"] = [error] });
+    }
+
+    private static async Task<Results<NoContent, NotFound, ValidationProblem>> SetProviderOrderAsync(
+        string profileId,
+        SetProviderOrderRequest request,
+        ProfilesPageService profiles,
+        CancellationToken cancellationToken)
+    {
+        var (found, error) = await profiles.SetProviderOrderAsync(profileId, request.ProviderIds, cancellationToken);
+        if (!found)
+            return TypedResults.NotFound();
+
+        return error is null
+            ? TypedResults.NoContent()
+            : TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["providerIds"] = [error] });
+    }
+
     private static async Task<Results<Ok<ProfileActiveResponse>, NotFound, Conflict<string>>> SetProfileActiveAsync(
         string profileId,
         ApplicationDbContext db,
@@ -259,7 +291,7 @@ public static class ProviderApiEndpoints
         using var scope = logger.BeginScope(new Dictionary<string, object> { ["EventType"] = "Profile" });
         logger.LogInformation("Profile {ProfileId} set active.", profileId);
         eventBus.Publish(AppEventKind.ProviderActivated);
-        var refreshTriggered = refreshTrigger.TriggerRefresh();
+        var refreshTriggered = await ProfilesPageService.QueueFirstLineupAsync(db, refreshTrigger, profileId, cancellationToken);
 
         return TypedResults.Ok(new ProfileActiveResponse
         {
@@ -494,7 +526,7 @@ public static class ProviderApiEndpoints
             profileIdsToApply = [profile.ProfileId];
         }
 
-        ApplyProviderProfiles(db, provider.ProviderId, profileIdsToApply);
+        await ProfileProviderLinks.ApplyAsync(db, provider.ProviderId, profileIdsToApply, cancellationToken);
 
         try
         {
@@ -507,8 +539,8 @@ public static class ProviderApiEndpoints
 
         var linkedProfileId = profileIdsToApply.FirstOrDefault();
         if (!string.IsNullOrWhiteSpace(linkedProfileId))
-            await AutoActivateProfileIfNoneAsync(db, refreshTrigger, eventBus, linkedProfileId, cancellationToken);
-        refreshTrigger.TriggerRefresh();
+            await AutoActivateProfileIfNoneAsync(db, eventBus, linkedProfileId, cancellationToken);
+        refreshTrigger.QueueProfileUpdate(profileIdsToApply, [provider.ProviderId]);
 
         var dto = (await BuildProviderDtosAsync(db, [provider], cancellationToken)).Single();
 
@@ -562,6 +594,7 @@ public static class ProviderApiEndpoints
             existing.TimeoutSeconds = request.TimeoutSeconds;
             existing.IncludeVod = request.IncludeVod;
             existing.IncludeSeries = request.IncludeSeries;
+            var wasEnabled = existing.Enabled;
             existing.Enabled = request.Enabled;
             existing.MaxConcurrentStreams = request.MaxConcurrentStreams;
             existing.ForceMpegTs = request.ForceMpegTs;
@@ -573,6 +606,7 @@ public static class ProviderApiEndpoints
             var dto = (await BuildProviderDtosAsync(db, [existing], cancellationToken)).Single();
             using var updateScope = logger.BeginScope(new Dictionary<string, object> { ["EventType"] = "Provider" });
             logger.LogInformation("Provider upserted (updated): {ProviderId} '{Name}'.", existing.ProviderId, existing.Name);
+            ProfileProviderLinks.QueueUpdate(refreshTrigger, existing.ProviderId, wasEnabled, existing.Enabled);
             eventBus.Publish(AppEventKind.ProviderChanged);
 
             return TypedResults.Ok(new UpsertProviderResult { Action = "updated", Provider = dto });
@@ -626,14 +660,14 @@ public static class ProviderApiEndpoints
             profileIdsToApply = [profile.ProfileId];
         }
 
-        ApplyProviderProfiles(db, provider.ProviderId, profileIdsToApply);
+        await ProfileProviderLinks.ApplyAsync(db, provider.ProviderId, profileIdsToApply, cancellationToken);
 
         await db.SaveChangesAsync(cancellationToken);
 
         var linkedProfileId = profileIdsToApply.FirstOrDefault();
         if (!string.IsNullOrWhiteSpace(linkedProfileId))
-            await AutoActivateProfileIfNoneAsync(db, refreshTrigger, eventBus, linkedProfileId, cancellationToken);
-        refreshTrigger.TriggerRefresh();
+            await AutoActivateProfileIfNoneAsync(db, eventBus, linkedProfileId, cancellationToken);
+        refreshTrigger.QueueProfileUpdate(profileIdsToApply, [provider.ProviderId]);
 
         var newDto = (await BuildProviderDtosAsync(db, [provider], cancellationToken)).Single();
         using var createScope = logger.BeginScope(new Dictionary<string, object> { ["EventType"] = "Provider" });
@@ -647,6 +681,7 @@ public static class ProviderApiEndpoints
         string providerId,
         UpdateProviderRequest request,
         ApplicationDbContext db,
+        IRefreshTrigger refreshTrigger,
         AppEventBus eventBus,
         ILogger<ProviderApiLog> logger,
         CancellationToken cancellationToken)
@@ -703,6 +738,7 @@ public static class ProviderApiEndpoints
         }
 
         provider.Name = request.Name.Trim();
+        var wasEnabled = provider.Enabled;
         provider.Enabled = request.Enabled;
         provider.TimeoutSeconds = request.TimeoutSeconds;
         provider.IncludeVod = request.IncludeVod;
@@ -728,9 +764,8 @@ public static class ProviderApiEndpoints
             provider.UserAgent = string.IsNullOrWhiteSpace(request.UserAgent) ? null : request.UserAgent.Trim();
         }
 
-        var existingLinks = await db.ProfileProviders.Where(x => x.ProviderId == providerId).ToListAsync(cancellationToken);
-        db.ProfileProviders.RemoveRange(existingLinks);
-        ApplyProviderProfiles(db, providerId, request.AssociateToProfileIds);
+        var linkChanges = await ProfileProviderLinks.ApplyAsync(db, providerId, request.AssociateToProfileIds, cancellationToken);
+        var sourceChanged = ProfileProviderLinks.IsSourceChanged(db, provider);
 
         try
         {
@@ -745,6 +780,7 @@ public static class ProviderApiEndpoints
 
         using var scope = logger.BeginScope(new Dictionary<string, object> { ["EventType"] = "Provider" });
         logger.LogInformation("Provider updated: {ProviderId} '{Name}'.", providerId, provider.Name);
+        ProfileProviderLinks.QueueUpdate(refreshTrigger, providerId, wasEnabled, provider.Enabled, linkChanges, sourceChanged);
         eventBus.Publish(AppEventKind.ProviderChanged);
 
         return TypedResults.Ok(dto);
@@ -772,7 +808,7 @@ public static class ProviderApiEndpoints
         var provider = await db.Providers
             .AsNoTracking()
             .Where(x => x.ProviderId == providerId)
-            .Select(x => new { x.ProviderId, x.Name })
+            .Select(x => new { x.ProviderId, x.Name, x.Enabled })
             .SingleOrDefaultAsync(cancellationToken);
         if (provider is null)
         {
@@ -835,6 +871,7 @@ public static class ProviderApiEndpoints
         await transaction.CommitAsync(cancellationToken);
 
         logger.LogInformation("Provider deleted: {ProviderId} '{Name}'.", providerId, provider.Name);
+        ProfileProviderLinks.QueueUpdate(refreshTrigger, providerId, provider.Enabled, isEnabled: false);
         eventBus.Publish(AppEventKind.ProviderChanged);
 
         return TypedResults.NoContent();
@@ -856,6 +893,7 @@ public static class ProviderApiEndpoints
         string providerId,
         SetProviderEnabledRequest request,
         ApplicationDbContext db,
+        IRefreshTrigger refreshTrigger,
         AppEventBus eventBus,
         ILogger<ProviderApiLog> logger,
         CancellationToken cancellationToken)
@@ -866,12 +904,14 @@ public static class ProviderApiEndpoints
             return TypedResults.NotFound();
         }
 
+        var wasEnabled = provider.Enabled;
         provider.Enabled = request.Enabled;
         provider.UpdatedUtc = DateTime.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
 
         using var scope = logger.BeginScope(new Dictionary<string, object> { ["EventType"] = "Provider" });
         logger.LogInformation("Provider {ProviderId} enabled={Enabled}.", providerId, provider.Enabled);
+        ProfileProviderLinks.QueueUpdate(refreshTrigger, providerId, wasEnabled, provider.Enabled);
         eventBus.Publish(AppEventKind.ProviderChanged);
 
         return TypedResults.Ok(new ProviderEnabledResponse
@@ -1753,26 +1793,6 @@ public static class ProviderApiEndpoints
         return name;
     }
 
-    private static void ApplyProviderProfiles(ApplicationDbContext db, string providerId, List<string>? profileIdsInput)
-    {
-        var profileIds = (profileIdsInput ?? [])
-            .Where(x => !string.IsNullOrWhiteSpace(x))
-            .Select(x => x.Trim())
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
-
-        for (var i = 0; i < profileIds.Count; i++)
-        {
-            db.ProfileProviders.Add(new ProfileProvider
-            {
-                ProviderId = providerId,
-                ProfileId = profileIds[i],
-                Priority = i + 1,
-                Enabled = true,
-            });
-        }
-    }
-
     private static bool IsValidHttpUrl(string value)
     {
         if (!Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri))
@@ -1836,7 +1856,6 @@ public static class ProviderApiEndpoints
 
     private static async Task AutoActivateProfileIfNoneAsync(
         ApplicationDbContext db,
-        IRefreshTrigger refreshTrigger,
         AppEventBus eventBus,
         string profileId,
         CancellationToken cancellationToken)
@@ -1857,7 +1876,6 @@ public static class ProviderApiEndpoints
             return;
 
         eventBus.Publish(AppEventKind.ProviderActivated);
-        refreshTrigger.TriggerRefresh();
     }
 
     private static string BuildNullKeyComposite(string displayName, string streamUrl, string? groupTitle)

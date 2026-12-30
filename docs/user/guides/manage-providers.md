@@ -25,7 +25,7 @@ Hover over the pencil icon and select **Edit provider settings**. The fields dep
 - **Username**
 - masked **Password**, with a separate **Change** action
 - **Include XMLTV guide from same server**
-- **Associated Profile**
+- **Associated Profiles** — a provider can be linked to several profiles, and a profile can use several providers
 - **Include VOD / Movies** and **Include Series**
 - **Limit concurrent streams** and **Stream limit**
 - **Enabled**
@@ -50,8 +50,10 @@ You can see which mode each active stream is actually using in the **Relay** col
 
 The action icons expose tooltips:
 
-- **Disable this provider** toggles an enabled provider off. A disabled provider is retained rather than deleted.
+- **Disable this provider** toggles an enabled provider off. A disabled provider is retained rather than deleted. Its channels leave the lineup straight away, except those with a [backup source](build-a-lineup.md#add-backup-sources) on another enabled provider.
 - **Permanently delete this provider and all associated data** is destructive.
+
+Disabling or deleting a provider rebuilds the lineup, which also publishes any Channel Mapping changes that were waiting for a build. If the profile has no enabled provider left, it keeps its last lineup.
 
 Do not use delete as a troubleshooting step. If you only need to stop using a source temporarily, disable it instead.
 

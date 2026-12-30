@@ -38,6 +38,102 @@ public sealed class ProfilesPageServiceTests
     }
 
     [TestMethod]
+    public async Task SetProviderOrderAsync_SavesTheOrder_AndRejectsAnIncompleteList()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        await SeedProfilesAsync(fixture.Connection, ("p1", true));
+        await using (var db = fixture.CreateDbContext())
+        {
+            foreach (var id in (string[])["a", "b", "c"])
+            {
+                db.Providers.Add(new Provider
+                {
+                    ProviderId = id, Name = id, Enabled = true, PlaylistUrl = "http://example.invalid", CreatedUtc = DateTime.UtcNow, UpdatedUtc = DateTime.UtcNow,
+                });
+                db.ProfileProviders.Add(new ProfileProvider { ProfileId = "p1", ProviderId = id, Priority = 1, Enabled = true });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        var trigger = new TestRefreshTrigger();
+        var service = new ProfilesPageService(fixture.Services.GetRequiredService<IServiceScopeFactory>(), trigger, new AppEventBus());
+
+        Assert.AreEqual((true, null), await service.SetProviderOrderAsync("p1", ["c", "a", "b"], CancellationToken.None));
+        foreach (var bad in (string[][])[["a", "b"], ["a", "b", "b"], ["a", "b", "x"]])
+            Assert.IsNotNull((await service.SetProviderOrderAsync("p1", bad, CancellationToken.None)).Error);
+        Assert.IsFalse((await service.SetProviderOrderAsync("missing", ["a"], CancellationToken.None)).Found);
+
+        var detail = await service.GetProfileDetailAsync("p1", CancellationToken.None);
+        CollectionAssert.AreEqual(new[] { "c", "a", "b" }, detail!.Profile.Providers.Select(x => x.ProviderId).ToArray());
+        Assert.AreEqual(0, trigger.TriggerRefreshCallCount);
+    }
+
+    [TestMethod]
+    public async Task SetProfileActiveAsync_WhenAlreadyPublished_StartsNoRun()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        await SeedProfilesAsync(fixture.Connection, ("p1", true), ("p2", false));
+        await SeedProfileProviderAsync(fixture, "p2");
+        await using (var db = fixture.CreateDbContext())
+        {
+            db.Snapshots.Add(new Snapshot
+            {
+                SnapshotId = "s2", ProfileId = "p2", Status = "active", CreatedUtc = DateTime.UtcNow,
+                PlaylistPath = "", XmltvPath = "", ChannelIndexPath = "", StatusJsonPath = "",
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var trigger = new TestRefreshTrigger();
+        var service = new ProfilesPageService(fixture.Services.GetRequiredService<IServiceScopeFactory>(), trigger, new AppEventBus());
+
+        Assert.IsNull(await service.SetProfileActiveAsync("p2", CancellationToken.None));
+        Assert.AreEqual(0, trigger.TriggerRefreshCallCount);
+    }
+
+    [TestMethod]
+    public async Task SetProvidersAsync_AddsRemovesAndReorders_InOneRun()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        await SeedProfilesAsync(fixture.Connection, ("p1", true), ("p2", false));
+        await using (var db = fixture.CreateDbContext())
+        {
+            foreach (var id in (string[])["a", "b", "c", "off"])
+            {
+                db.Providers.Add(new Provider
+                {
+                    ProviderId = id, Name = id, Enabled = id != "off", PlaylistUrl = "http://example.invalid", CreatedUtc = DateTime.UtcNow, UpdatedUtc = DateTime.UtcNow,
+                });
+            }
+
+            db.ProfileProviders.Add(new ProfileProvider { ProfileId = "p1", ProviderId = "a", Priority = 1, Enabled = true });
+            db.ProfileProviders.Add(new ProfileProvider { ProfileId = "p1", ProviderId = "b", Priority = 2, Enabled = true });
+            db.ProfileProviders.Add(new ProfileProvider { ProfileId = "p2", ProviderId = "a", Priority = 1, Enabled = true });
+            await db.SaveChangesAsync();
+        }
+
+        var trigger = new TestRefreshTrigger { IsRefreshingValue = true };
+        var service = new ProfilesPageService(fixture.Services.GetRequiredService<IServiceScopeFactory>(), trigger, new AppEventBus());
+
+        Assert.AreEqual((true, null, true), await service.SetProvidersAsync("p1", ["c", "b"], CancellationToken.None));
+        CollectionAssert.AreEqual(new[] { "p1" }, trigger.UpdatedProfiles);
+
+        // Neither an order on its own nor a disabled provider changes what is published.
+        Assert.AreEqual((true, null, false), await service.SetProvidersAsync("p1", ["b", "c", "off"], CancellationToken.None));
+        Assert.IsNotNull((await service.SetProvidersAsync("p1", ["a", "a"], CancellationToken.None)).Error);
+        Assert.IsNotNull((await service.SetProvidersAsync("p1", ["x"], CancellationToken.None)).Error);
+        Assert.IsFalse((await service.SetProvidersAsync("missing", ["a"], CancellationToken.None)).Found);
+        Assert.HasCount(1, trigger.UpdatedProfiles);
+
+        await using var verify = fixture.CreateDbContext();
+        var links = await verify.ProfileProviders.OrderBy(x => x.ProfileId).ThenBy(x => x.Priority).ToListAsync();
+        CollectionAssert.AreEqual(
+            new[] { "p1:b", "p1:c", "p1:off", "p2:a" },
+            links.Select(x => $"{x.ProfileId}:{x.ProviderId}").ToArray());
+    }
+
+    [TestMethod]
     public async Task SetProfileActiveAsync_WhenRefreshInProgress_ReturnsConflict()
     {
         await using var fixture = await CreateFixtureAsync();
@@ -373,6 +469,13 @@ public sealed class ProfilesPageServiceTests
         {
             TriggerRefreshCallCount++;
             return true;
+        }
+
+        public List<string> UpdatedProfiles { get; } = [];
+        public void QueueProfileUpdate(IReadOnlyCollection<string> profileIds, IReadOnlyCollection<string>? fetchProviderIds = null)
+        {
+            UpdatedProfiles.AddRange(profileIds);
+            TriggerRefresh();
         }
 
         public bool TriggerBuildOnly() => true;

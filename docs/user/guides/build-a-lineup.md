@@ -83,6 +83,21 @@ Selecting **Manage Numbers** replaces the channel grid with a full-channel edita
 - **Apply All** saves all pending number changes to the database
 - Changes take effect after a Build Output; exit the mode with **Exit Number Manager**
 
+## Add backup sources
+
+A backup source plays when a channel's own source does not start. It can come from any provider linked to the profile, and does not need to be in the lineup itself.
+
+1. In **Channel Mapping**, find the channel in the **Mapped** list and select the **Add a backup source** button beside it. The button is unavailable until the channel has been built once.
+2. Search for the matching channel and select **Add backup**. Groups you exclude are not searched.
+3. Use the arrows to set the order. The top source is the primary.
+4. Select **Save**.
+
+The new order applies the next time someone tunes the channel. You do not need to build output, and the channel's URL, number and guide stay the same. A source marked **Unavailable** is skipped but kept, for example while its provider is disabled.
+
+If the channel's own provider is disabled or deleted, the channel stays in the lineup and its guide comes from the backup's provider. When that provider has no guide for it, the last published programmes are kept.
+
+See [When a channel does not start](../concepts/retry-failover-cooldowns.md#when-a-channel-does-not-start) for when M3Undle moves to the next source.
+
 ## Publish the changes
 
 Return to **Channel Mapping** and select **Build Output**. Mapping edits do not change the published endpoints until an output build completes.

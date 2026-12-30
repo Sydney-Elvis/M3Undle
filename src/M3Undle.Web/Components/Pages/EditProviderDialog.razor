@@ -114,23 +114,19 @@
                     <MudTextField Label="XMLTV URL (optional)" @bind-Value="_model.XmltvUrl" />
                 }
 
-                <MudSelect T="string" Label="Associated Profile"
-                           Value="_model.ProfileId" ValueChanged="HandleProfileChanged"
-                           ToStringFunc="@(id => string.IsNullOrEmpty(id) || id == NewProfileSentinel
-                               ? "(None)"
-                               : _localProfiles.FirstOrDefault(p => p.ProfileId == id)?.Name ?? id)">
-                    <MudSelectItem T="string" Value="@string.Empty">(None)</MudSelectItem>
-                    @foreach (var profile in AvailableProfiles)
-                    {
-                        <MudSelectItem T="string" Value="@profile.ProfileId">@profile.Name</MudSelectItem>
-                    }
-                    <MudSelectItem T="string" Value="@NewProfileSentinel">
-                        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
-                            <MudIcon Icon="@Icons.Material.Filled.Add" Size="Size.Small" />
-                            <MudText>New Profile...</MudText>
-                        </MudStack>
-                    </MudSelectItem>
-                </MudSelect>
+                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
+                    <MudSelect T="string" Label="Associated Profiles" MultiSelection="true" Style="flex:1"
+                               @bind-SelectedValues="_model.ProfileIds"
+                               ToStringFunc="@(id => _localProfiles.FirstOrDefault(p => p.ProfileId == id)?.Name ?? id)"
+                               HelperText="@SharedProfileText.For(_model.ProfileIds, _localProfiles, OtherProviders)">
+                        @foreach (var profile in _localProfiles)
+                        {
+                            <MudSelectItem T="string" Value="@profile.ProfileId">@profile.Name</MudSelectItem>
+                        }
+                    </MudSelect>
+                    <MudButton Variant="Variant.Text" Size="Size.Small" StartIcon="@Icons.Material.Filled.Add"
+                               OnClick="ShowCreateProfile" Disabled="_showCreateProfile">New profile</MudButton>
+                </MudStack>
 
                 @if (_showCreateProfile)
                 {
@@ -192,8 +188,6 @@
     [Parameter] public List<ProviderDto> Providers { get; set; } = [];
     [Parameter] public EventCallback OnSaved { get; set; }
 
-    private const string NewProfileSentinel = "__new_profile__";
-
     private MudForm? _form;
     private bool _isSaving;
     private bool _isChangingPassword;
@@ -239,7 +233,7 @@
                 IncludeSeries = Provider.IncludeSeries,
                 ForceMpegTs = Provider.ForceMpegTs,
                 CleanRelayMode = NormalizeCleanRelayMode(Provider.CleanRelayMode),
-                ProfileId = Provider.AssociatedProfileIds.FirstOrDefault() ?? string.Empty,
+                ProfileIds = [.. Provider.AssociatedProfileIds],
             }
             : new EditModel
             {
@@ -256,7 +250,7 @@
                 IncludeSeries = Provider.IncludeSeries,
                 ForceMpegTs = Provider.ForceMpegTs,
                 CleanRelayMode = NormalizeCleanRelayMode(Provider.CleanRelayMode),
-                ProfileId = Provider.AssociatedProfileIds.FirstOrDefault() ?? string.Empty,
+                ProfileIds = [.. Provider.AssociatedProfileIds],
             };
 
         if (Provider.IsXtreamProvider || Provider.XtreamDetectedCapable)
@@ -266,11 +260,7 @@
         }
     }
 
-    private IEnumerable<ProfileListItemDto> AvailableProfiles => _localProfiles.Where(p =>
-        p.ProfileId == _model.ProfileId ||
-        !Providers.Any(prov =>
-            prov.ProviderId != Provider.ProviderId &&
-            prov.AssociatedProfileIds.Contains(p.ProfileId)));
+    private IEnumerable<ProviderDto> OtherProviders => Providers.Where(p => p.ProviderId != Provider.ProviderId);
 
     private async Task UpgradeToXtreamAsync()
     {
@@ -292,18 +282,10 @@
 
     private void Cancel() => MudDialog.Cancel();
 
-    private void HandleProfileChanged(string value)
+    private void ShowCreateProfile()
     {
-        if (value == NewProfileSentinel)
-        {
-            _newProfileName = string.Empty;
-            _showCreateProfile = true;
-        }
-        else
-        {
-            _model.ProfileId = value;
-            _showCreateProfile = false;
-        }
+        _newProfileName = string.Empty;
+        _showCreateProfile = true;
     }
 
     private void CancelCreateProfile()
@@ -322,7 +304,7 @@
             var result = await ProviderPageService.CreateProfileAsync(_newProfileName.Trim(), CancellationToken.None);
             if (!string.IsNullOrWhiteSpace(result.Error)) { _error = result.Error; return; }
             var created = result.Profile;
-            if (created is not null) { _localProfiles.Add(created); _model.ProfileId = created.ProfileId; }
+            if (created is not null) { _localProfiles.Add(created); _model.ProfileIds = [.. _model.ProfileIds, created.ProfileId]; }
             _showCreateProfile = false;
             _newProfileName = string.Empty;
         }
@@ -370,7 +352,7 @@
         {
             if (_form is not null) { await _form.ValidateAsync(); if (!_form.IsValid) return; }
 
-            var profileIds = string.IsNullOrWhiteSpace(_model.ProfileId) ? null : new List<string> { _model.ProfileId };
+            var profileIds = _model.ProfileIds.ToList();
 
             UpdateProviderRequest request;
             if (Provider.IsXtreamProvider)
@@ -441,7 +423,7 @@
         public bool IncludeSeries { get; set; }
         public bool ForceMpegTs { get; set; }
         public string CleanRelayMode { get; set; } = "auto";
-        public string ProfileId { get; set; } = string.Empty;
+        public IReadOnlyCollection<string> ProfileIds { get; set; } = [];
     }
 
     private static string NormalizeCleanRelayMode(string? value)

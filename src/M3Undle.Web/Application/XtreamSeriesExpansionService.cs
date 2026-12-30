@@ -30,7 +30,7 @@ public sealed record XtreamSeriesExpansionJob(
     int RetryGeneration = 0,
     /// <summary>
     /// Series successfully expanded by earlier hops of this retry chain. Carried forward so the
-    /// terminal hop still triggers a snapshot refresh covering work done by earlier hops, even
+    /// terminal hop still publishes work done by earlier hops, even
     /// when the terminal hop itself expands nothing (e.g. its leftovers were all permanent 404s).
     /// </summary>
     int ExpandedSoFar = 0);
@@ -345,16 +345,10 @@ public sealed class XtreamSeriesExpansionService(
         _running[job.ProviderId] = new XtreamSeriesExpansionStatus(
             job.ProviderId, job.ProviderName, job.Series.Count, 0, 0, startedUtc);
 
-        // Progress only updates the dashboard status here — it deliberately does not trigger a
-        // snapshot refresh. Publishing newly expanded episodes requires a full FetchAndBuild
-        // (episode channels are materialised at fetch time by XtreamLineupClient's
-        // BuildSeriesChannels, so a cheap BuildOnly would republish the same set), and doing that
-        // mid-job cost far more than it delivered: measured on a 28,988-series provider, an
-        // intermediate refresh every 2,500 series stalled expansion ~4.7 min each time —
-        // ~35 min of real work stretched to ~87 min — and each one re-fetched every provider's
-        // full playlist, not just the one being expanded. The terminal-hop refresh in this method
-        // publishes everything once the job settles; anything interrupted before then is still
-        // persisted in XtreamSeriesCache and publishes on the next refresh's cache diff.
+        // Progress only updates the dashboard status — it does not publish. A build after every few
+        // thousand series stalls the expansion itself, so the terminal hop publishes everything once.
+        // Anything interrupted before then is already in XtreamSeriesCache and publishes on the next
+        // build or refresh.
         void OnProgress(int completed, int failed)
             => _running[job.ProviderId] = new XtreamSeriesExpansionStatus(
                 job.ProviderId, job.ProviderName, job.Series.Count, completed, failed, startedUtc);
@@ -367,16 +361,16 @@ public sealed class XtreamSeriesExpansionService(
             "Series expansion finished for provider {ProviderId}: {Completed} expanded, {Failed} failed in {Elapsed:hh\\:mm\\:ss} ({Rate:F1} series/s).",
             job.ProviderId, expanded.Count, failed, elapsed, rate);
 
-        // Publish + refresh only on the terminal hop of a retry chain. Every hop used to trigger
-        // a full snapshot refresh (which re-fetches the provider's entire playlist), so a job
-        // that left leftovers produced a burst of back-to-back full refreshes against a provider
-        // that was often already rate-limiting — confirmed live. ExpandedSoFar carries earlier
-        // hops' work forward so the terminal hop still publishes it even if it expanded nothing.
+        // Publish only on the terminal hop of a retry chain, so a job with leftovers does not cause a
+        // burst of builds. ExpandedSoFar carries earlier hops' work forward so the terminal hop still
+        // publishes it even if it expanded nothing.
         var totalExpanded = job.ExpandedSoFar + expanded.Count;
         if (totalExpanded > 0 && !WillAutoRetry(job, remainder.Count))
         {
             await PublishCompletionEventAsync(job, totalExpanded, failed);
-            await TriggerRefreshWithRetryAsync(cancellationToken);
+            // The new episodes are in XtreamSeriesCache, so a build publishes them without downloading
+            // every provider again.
+            refreshTrigger.QueueBuild();
         }
 
         return new XtreamSeriesExpansionOutcome(remainder, expanded.Count);
@@ -674,17 +668,5 @@ public sealed class XtreamSeriesExpansionService(
         {
             logger.LogWarning(ex, "Failed to publish SeriesSyncCompleted event for provider {ProviderId}.", job.ProviderId);
         }
-    }
-
-    private async Task TriggerRefreshWithRetryAsync(CancellationToken cancellationToken)
-    {
-        // A refresh may already be running — retry briefly so the new episodes get published.
-        for (var attempt = 0; attempt < 10; attempt++)
-        {
-            if (refreshTrigger.TriggerRefresh())
-                return;
-            await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
-        }
-        logger.LogWarning("Could not queue a snapshot refresh after series expansion — episodes will publish on the next scheduled refresh.");
     }
 }

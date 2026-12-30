@@ -666,32 +666,9 @@ public static class CompatibilityEndpoints
                 }
             }
 
-            var generatedStreamUrl = resolved.SourceDescriptor.StreamUrl;
-            string? generatedRelaySecret = null;
-            string? parentStreamSessionId = null;
-            var parentSession = await channelSessionManager.TryGetOrCreateForGeneratedHlsAsync(
-                resolved.SourceDescriptor,
-                resolved.UseSharedSession,
-                cancellationToken);
-            if (parentSession is not null)
-            {
-                var sk = resolved.SourceDescriptor.SessionKey;
-                parentStreamSessionId = parentSession.SessionId;
-                generatedStreamUrl =
-                    $"http://127.0.0.1:{context.Connection.LocalPort}/internal/relay/{Uri.EscapeDataString(sk.ProviderId)}/{Uri.EscapeDataString(sk.ProviderChannelId)}.ts";
-                generatedRelaySecret = context.RequestServices.GetRequiredService<InternalRelaySecretService>().Secret;
-            }
-
-            var generatedSession = await generatedHlsSessionManager.CreateSessionAsync(
-                new GeneratedHlsSessionRequest(
-                    StreamUrl: generatedStreamUrl,
-                    DisplayName: resolved.SourceDescriptor.DisplayName,
-                    ProviderId: generatedRelaySecret is null ? resolved.SourceDescriptor.ProviderId : null,
-                    AdmissionKey: resolved.SourceDescriptor.SessionKey,
-                    InternalRelaySecret: generatedRelaySecret,
-                    ParentStreamSessionId: parentStreamSessionId,
-                    RequestedRoute: resolved.SourceDescriptor.RequestedRoute),
-                cancellationToken);
+            var generatedSession = await GeneratedHlsStarter.StartAsync(
+                context, resolved, resolved.UseSharedSession, channelSessionManager, generatedHlsSessionManager,
+                resolved.SourceDescriptor.RequestedRoute, cancellationToken);
 
             if (generatedSession is null)
             {
@@ -785,8 +762,10 @@ public static class CompatibilityEndpoints
                         await tunerAcquire.PriorSubscriber.CompleteAsync(SubscriberDisconnectReason.Retuned);
                 }
 
-                var session = await channelSessionManager.GetOrCreateAsync(resolved.SourceDescriptor, cancellationToken);
-                subscriber = await session.AttachSubscriberAsync(context, cancellationToken);
+                var attachment = await channelSessionManager.AttachAsync(
+                    resolved.SourceDescriptor, resolved.Candidates, context, cancellationToken);
+                var session = attachment.Session;
+                subscriber = attachment.Subscriber;
                 generatedHlsSessionManager.NotifyDirectClientActive(
                     subscriber.RemoteIp,
                     subscriber.UserAgent,
@@ -1018,7 +997,6 @@ public static class CompatibilityEndpoints
         StreamRequestResolver streamRequestResolver,
         ChannelSessionManager channelSessionManager,
         GeneratedHlsSessionManager generatedHlsSessionManager,
-        InternalRelaySecretService internalRelaySecretService,
         HlsManifestRewriter hlsManifestRewriter,
         IOptions<StreamProxyOptions> streamProxyOptions,
         ILoggerFactory loggerFactory,
@@ -1058,34 +1036,9 @@ public static class CompatibilityEndpoints
         }
 
         var entry = resolved.Entry;
-        var source = resolved.SourceDescriptor;
-
-        var parentSession = await channelSessionManager.TryGetOrCreateForGeneratedHlsAsync(
-            source, useSharedSession: true, cancellationToken);
-
-        string generatedStreamUrl = source.StreamUrl;
-        string? generatedRelaySecret = null;
-        string? parentStreamSessionId = null;
-
-        if (parentSession is not null)
-        {
-            var sk = source.SessionKey;
-            parentStreamSessionId = parentSession.SessionId;
-            generatedStreamUrl =
-                $"http://127.0.0.1:{context.Connection.LocalPort}/internal/relay/{Uri.EscapeDataString(sk.ProviderId)}/{Uri.EscapeDataString(sk.ProviderChannelId)}.ts";
-            generatedRelaySecret = internalRelaySecretService.Secret;
-        }
-
-        var generatedSession = await generatedHlsSessionManager.CreateSessionAsync(
-            new GeneratedHlsSessionRequest(
-                StreamUrl: generatedStreamUrl,
-                DisplayName: source.DisplayName,
-                ProviderId: generatedRelaySecret is null ? source.ProviderId : null,
-                AdmissionKey: source.SessionKey,
-                InternalRelaySecret: generatedRelaySecret,
-                ParentStreamSessionId: parentStreamSessionId,
-                RequestedRoute: context.Request.Path.Value ?? "/hls/manifest"),
-            cancellationToken);
+        var generatedSession = await GeneratedHlsStarter.StartAsync(
+            context, resolved, useSharedSession: true, channelSessionManager, generatedHlsSessionManager,
+            context.Request.Path.Value ?? "/hls/manifest", cancellationToken);
 
         if (generatedSession is null)
         {
@@ -1094,7 +1047,7 @@ public static class CompatibilityEndpoints
                 entry.DisplayName,
                 streamKey);
             context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-            context.Response.Headers.Append("Retry-After", "5");
+            context.Response.Headers.TryAdd("Retry-After", "5");
             await context.Response.WriteAsync("HLS unavailable for this channel.", cancellationToken);
             return;
         }

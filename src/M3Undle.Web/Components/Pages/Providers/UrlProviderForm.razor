@@ -139,8 +139,8 @@
             <MudSwitch @bind-Value="_model.Enabled" Color="Color.Success" Label="Enabled" />
 
             <ProviderProfileSelect @bind-ProfileId="_model.ProfileId"
-                                   AvailableProfiles="AvailableProfiles"
-                                   AllProfiles="Profiles"
+                                   Profiles="Profiles"
+                                   ExistingProviders="ExistingProviders"
                                    AllowAutocreate="true" />
 
             <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Default" Class="mt-1"
@@ -193,7 +193,8 @@
 
     private FormModel _model = new() { TimeoutSeconds = 120, Enabled = true };
 
-    private IEnumerable<ProfileListItemDto> AvailableProfiles => Profiles.Where(p =>
+    // Only the default: joining another provider's profile is always a deliberate choice.
+    private ProfileListItemDto? DefaultProfile => Profiles.FirstOrDefault(p => p.Enabled &&
         !ExistingProviders.Any(prov => prov.AssociatedProfileIds.Contains(p.ProfileId)));
 
     private const string _urlHelperText =
@@ -215,8 +216,7 @@
                 _fileBrowseError = browse.Error;
         }
 
-        var defaultProfile = AvailableProfiles.FirstOrDefault(x => x.Enabled);
-        if (defaultProfile is not null)
+        if (DefaultProfile is { } defaultProfile)
             _model.ProfileId = defaultProfile.ProfileId;
     }
 

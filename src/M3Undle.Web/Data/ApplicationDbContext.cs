@@ -18,6 +18,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<EpgChannelMap> EpgChannelMaps => Set<EpgChannelMap>();
     public DbSet<Snapshot> Snapshots => Set<Snapshot>();
     public DbSet<StreamKey> StreamKeys => Set<StreamKey>();
+    public DbSet<XtreamIdAssignment> XtreamIdAssignments => Set<XtreamIdAssignment>();
     public DbSet<SiteSettings> SiteSettings => Set<SiteSettings>();
     public DbSet<EndpointCredential> EndpointCredentials => Set<EndpointCredential>();
     public DbSet<EndpointAccessBinding> EndpointAccessBindings => Set<EndpointAccessBinding>();

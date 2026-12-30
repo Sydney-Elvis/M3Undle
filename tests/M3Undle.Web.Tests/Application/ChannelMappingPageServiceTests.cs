@@ -380,6 +380,182 @@ public sealed class ChannelMappingPageServiceTests
         Assert.AreEqual("NY | ABC", custom.DisplayName);
     }
 
+    [TestMethod]
+    public async Task GetMappedChannelsPanelAsync_TwoProviders_NumbersOneCombinedLineup()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        await SeedBasicMappingGraphAsync(fixture);
+        await SeedPreviewAsync(fixture, startNumber: 150);
+
+        await using (var scope = fixture.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var now = DateTime.UtcNow;
+            db.Providers.Add(new Provider
+            {
+                ProviderId = "provider-2",
+                Name = "Provider 2",
+                Enabled = true,
+                PlaylistUrl = "http://example.com/second.m3u",
+                CreatedUtc = now,
+                UpdatedUtc = now,
+            });
+            db.ProfileProviders.Add(new ProfileProvider
+            {
+                ProfileId = "profile-1",
+                ProviderId = "provider-2",
+                Priority = 100,
+                Enabled = true,
+            });
+            db.ProviderGroups.Add(new ProviderGroup
+            {
+                ProviderGroupId = "group-2",
+                ProviderId = "provider-2",
+                RawName = "USA LOCALS",
+                FirstSeenUtc = now,
+                LastSeenUtc = now,
+                Active = true,
+                ChannelCount = 1,
+                ContentType = "live",
+            });
+            db.ProfileGroupFilters.Add(new ProfileGroupFilter
+            {
+                ProfileGroupFilterId = "filter-2",
+                ProfileId = "profile-1",
+                ProviderGroupId = "group-2",
+                Decision = LineupReviewSemantics.GroupDecisionInclude,
+                ChannelMode = LineupReviewSemantics.GroupModeAutoUpdate,
+                TrackingPolicy = LineupReviewSemantics.TrackingPolicyReview,
+                AutoNumStart = 150,
+                CreatedUtc = now,
+                UpdatedUtc = now,
+            });
+            var channel = NewProviderChannel("channel-5", "LA | ABC", now);
+            channel.ProviderId = "provider-2";
+            channel.ProviderGroupId = "group-2";
+            db.ProviderChannels.Add(channel);
+            await db.SaveChangesAsync();
+        }
+
+        var items = await GetPanelAsync(fixture);
+
+        // The second provider wants the same start number; it takes the next free one.
+        CollectionAssert.AreEqual(new int?[] { 150, 151, 152, 153, 154 }, items.Select(x => x.ChannelNumber).ToArray());
+        Assert.AreEqual("LA | ABC", items[^1].DisplayName);
+
+        // Both groups are called "USA LOCALS"; each row still opens its own provider's group.
+        Assert.IsTrue(items[..4].All(x => x.FilterId == "filter-1"));
+        Assert.AreEqual("filter-2", items[^1].FilterId);
+        Assert.AreEqual("channel-5", items[^1].ProviderChannelId);
+    }
+
+    [TestMethod]
+    [DataRow("cbs ny", "NY | CBS")]
+    [DataRow("ny", "NY | ABC,NY | CBS,NY | FOX,NY | NBC")]
+    [DataRow("%%", "")]
+    [DataRow("n", "")]
+    public async Task SearchChannelsAsync_MatchesEveryWordInAnyOrder_SortedByName(string search, string expected)
+    {
+        await using var fixture = await CreateFixtureAsync();
+        await SeedBasicMappingGraphAsync(fixture);
+
+        var hits = await NewService(fixture).SearchChannelsAsync("profile-1", search, [], CancellationToken.None);
+
+        Assert.AreEqual(expected, string.Join(',', hits.Select(x => x.DisplayName)));
+    }
+
+    [TestMethod]
+    public async Task SearchChannelsAsync_ReturnsSelectionAndFiltersByProvider()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        await SeedBasicMappingGraphAsync(fixture);
+        await SelectAsync(fixture, "channel-2", 42);
+        var service = NewService(fixture);
+
+        var hits = await service.SearchChannelsAsync("profile-1", "ny", ["Provider 1"], CancellationToken.None);
+        Assert.AreEqual(new ChannelSearchHit("filter-1", "channel-2", "NY | CBS", true, 42), hits.Single(x => x.IsSelected));
+        Assert.IsEmpty(await service.SearchChannelsAsync("profile-1", "ny", ["Other"], CancellationToken.None));
+    }
+
+    // Only the ticked channel of a manual group is read; the lineup must not depend on the rest.
+    [TestMethod]
+    public async Task GetMappedChannelsPanelAsync_ManualGroup_ListsOnlyTheTickedChannel()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        await SeedBasicMappingGraphAsync(fixture);
+        await SeedPreviewAsync(fixture, startNumber: 150);
+        await SelectAsync(fixture, "channel-2", 42);
+
+        var item = (await GetPanelAsync(fixture)).Single();
+
+        Assert.AreEqual("channel-2", item.ProviderChannelId);
+        Assert.AreEqual(42, item.ChannelNumber);
+    }
+
+    [TestMethod]
+    public async Task GetOrAddStoredChannelAsync_BeforeTheFirstBuild_IsCreatedOnceAndShownInThePanel()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        await SeedBasicMappingGraphAsync(fixture);
+        await SeedPreviewAsync(fixture, startNumber: 150);
+        await SelectAsync(fixture, "channel-2", 42);
+        var item = (await GetPanelAsync(fixture)).Single();
+        Assert.IsNull(item.ChannelId);
+
+        var id = await NewService(fixture).GetOrAddStoredChannelAsync("profile-1", item, CancellationToken.None);
+
+        Assert.IsNotNull(id);
+        Assert.AreEqual(id, await NewService(fixture).GetOrAddStoredChannelAsync("profile-1", item, CancellationToken.None));
+        Assert.AreEqual(id, (await GetPanelAsync(fixture)).Single().ChannelId);
+    }
+
+    [TestMethod]
+    public async Task GetMappedChannelsPanelAsync_ChannelWithBackup_ListsItsSourcesInOrder()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        await SeedBasicMappingGraphAsync(fixture);
+        await SeedPreviewAsync(fixture, startNumber: 150);
+        await SelectAsync(fixture, "channel-2", 42);
+        var id = await NewService(fixture).GetOrAddStoredChannelAsync("profile-1", (await GetPanelAsync(fixture)).Single(), CancellationToken.None);
+        var sources = new ChannelSourceService(
+            fixture.Services.GetRequiredService<IServiceScopeFactory>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ChannelSourceService>.Instance);
+        Assert.AreEqual((true, null), await sources.SetAsync("profile-1", id!, ["channel-2", "channel-1"], CancellationToken.None));
+
+        var item = (await GetPanelAsync(fixture)).Single();
+
+        CollectionAssert.AreEqual(new[] { "channel-2", "channel-1" }, item.Sources.Select(x => x.ProviderChannelId).ToList());
+        Assert.AreEqual(1, item.BackupCount);
+        Assert.IsTrue(item.Sources.All(x => x.Available));
+    }
+
+    [TestMethod]
+    public async Task GetOrAddStoredChannelAsync_WhileABuildRuns_StoresNothing()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        await SeedBasicMappingGraphAsync(fixture);
+        var item = new MappedChannelPanelItem { ProviderChannelId = "channel-1", DisplayName = "NY | ABC" };
+
+        Assert.IsNull(await NewService(fixture, isRefreshing: true).GetOrAddStoredChannelAsync("profile-1", item, CancellationToken.None));
+
+        await using var scope = fixture.Services.CreateAsyncScope();
+        Assert.AreEqual(0, await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>().CanonicalChannels.CountAsync());
+    }
+
+    private static ChannelMappingPageService NewService(TestFixture fixture, bool isRefreshing = false)
+        => new(fixture.Services.GetRequiredService<IServiceScopeFactory>(), new TestRefreshTrigger { IsRefreshing = isRefreshing }, new AppEventBus());
+
+    private static async Task SelectAsync(TestFixture fixture, string channelId, int number)
+    {
+        await using var scope = fixture.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        (await db.ProfileGroupFilters.SingleAsync()).ChannelMode = LineupReviewSemantics.GroupModeManualReview;
+        var row = NewChannelFilterRow("row-1", "filter-1", channelId, LineupReviewSemantics.ChannelStateIncluded);
+        row.ChannelNumber = number;
+        db.ProfileGroupChannelFilters.Add(row);
+        await db.SaveChangesAsync();
+    }
+
     private static async Task SeedPreviewAsync(TestFixture fixture, int startNumber)
     {
         await using var scope = fixture.Services.CreateAsyncScope();
@@ -539,7 +715,7 @@ public sealed class ChannelMappingPageServiceTests
 
     private sealed class TestRefreshTrigger : IRefreshTrigger
     {
-        public bool IsRefreshing => false;
+        public bool IsRefreshing { get; init; }
         public DateTime? RefreshStartedAt => null;
         public string? CurrentActivity => null;
         public bool TriggerRefresh() => true;

@@ -87,7 +87,7 @@ public sealed class M3uSerializer : IM3USerializer
         string url;
         if (routeSegment == "live")
         {
-            var liveTail = BuildLivePlaybackTail(channel.StreamUrl);
+            var liveTail = channel.UrlName ?? BuildLivePlaybackTail(channel.StreamUrl);
             url = string.IsNullOrWhiteSpace(liveTail)
                 ? $"{baseUrl}/{routeSegment}/{channel.StreamKey}"
                 : $"{baseUrl}/{routeSegment}/{channel.StreamKey}/{Uri.EscapeDataString(liveTail)}";
@@ -120,7 +120,7 @@ public sealed class M3uSerializer : IM3USerializer
         return string.IsNullOrWhiteSpace(fallback) ? null : fallback;
     }
 
-    private static string? BuildLivePlaybackTail(string? streamUrl)
+    internal static string? BuildLivePlaybackTail(string? streamUrl)
     {
         var upstreamTail = GetUpstreamTailSegment(streamUrl);
 

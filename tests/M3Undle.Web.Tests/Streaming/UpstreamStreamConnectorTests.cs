@@ -355,6 +355,36 @@ public sealed class UpstreamStreamConnectorTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ConnectAsync_CleanRemux_StartsQuickly_OnlyWhenTheStartIsTimeLimited(bool limited)
+    {
+        var argsFile = Path.GetTempFileName();
+        try
+        {
+            using var fixture = await ConnectorFixture.CreateAsync(
+                streamUrl: $"http://provider.test/channel.mpeg?ffmpegMode=relay-success&prefix=HEAD&suffix=TAIL&argsOut={Uri.EscapeDataString(argsFile)}",
+                ffmpegPath: FakeFfmpegBinary.LocateExecutable(),
+                handler: new RecordingHttpMessageHandler(_ => throw new AssertFailedException("Direct HTTP must not be called when clean relay starts.")),
+                cleanRelayMode: "remux",
+                forceMpegTs: false);
+            var source = fixture.Source with { StartupBudget = limited ? TimeSpan.FromSeconds(5) : null };
+
+            await using var connection = await fixture.Connector.ConnectAsync(source, CancellationToken.None);
+
+            var args = (await File.ReadAllTextAsync(argsFile)).Split('\n').Select(x => x.Trim()).ToList();
+            Assert.AreEqual(limited, args.Contains("-copyinkf"));
+            Assert.AreEqual(limited, args.Contains("-analyzeduration"));
+            if (limited)
+                Assert.IsLessThan(args.IndexOf("-i"), args.IndexOf("-analyzeduration"), "It is an input option.");
+        }
+        finally
+        {
+            File.Delete(argsFile);
+        }
+    }
+
+    [TestMethod]
     public async Task ConnectAsync_WhenCleanRelayInputIsExplicitHls_DoesNotUseContinuousReconnectFlags()
     {
         var argsFile = Path.GetTempFileName();

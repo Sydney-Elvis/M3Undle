@@ -10,7 +10,13 @@ public sealed record StreamSourceDescriptor(
     string? UserAgent,
     string? RemoteIp,
     int? TunerLimit = null,
-    bool ForceMpegTs = false)
+    bool ForceMpegTs = false,
+    // Set only when another source can take over: one attempt, limited to this long, and
+    // nothing counts as started until media has arrived. Null keeps the reconnect loop.
+    TimeSpan? StartupBudget = null,
+    // The published channel this source plays, set only when it has backups. Viewers of one
+    // channel share whichever source is playing, while limits still count per provider.
+    string? PublishedChannelKey = null)
 {
     public ChannelSessionKey SessionKey => new(ProviderId, ProviderChannelId);
 }

@@ -126,11 +126,11 @@
             {
                 <MudProgressCircular Size="Size.Small" Indeterminate="true" />
             }
-            @if (_globalChannelSearchResults.Count > 0)
+            @if (IsChannelSearch && !_globalChannelSearchBusy)
             {
-                <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">
-                    @_globalChannelSearchResults.Count group@(_globalChannelSearchResults.Count != 1 ? "s" : "") matched
-                </MudChip>
+                <MudText Typo="Typo.caption" Color="Color.Secondary" Style="white-space:nowrap;">
+                    @(_channelSearchHits.Count == ChannelMappingPageService.MaxSearchResults ? $"First {_channelSearchHits.Count}" : $"{GetVisibleSearchHits().Count}") channels
+                </MudText>
             }
             @if (_isBulkBusy)
             {
@@ -138,7 +138,7 @@
                 <MudProgressCircular Size="Size.Small" Indeterminate="true" Color="Color.Primary" />
                 <MudText Typo="Typo.caption" Color="Color.Primary" Style="white-space:nowrap;">Updating…</MudText>
             }
-            else if (!_isLoading && FilteredItems.Count > 0)
+            else if (!_isLoading && !IsChannelSearch && FilteredItems.Count > 0)
             {
                 <MudDivider Vertical="true" FlexItem="true" />
                 <MudText Typo="Typo.caption" Color="Color.Secondary" Style="white-space:nowrap;">@FilteredItems.Count groups:</MudText>
@@ -148,14 +148,11 @@
                 <MudTooltip Text="Deselect all channels in visible groups" Arrow="true" Placement="Placement.Bottom">
                     <MudLink Typo="Typo.caption" OnClick="DeselectAllVisibleChannelsAsync" Style="cursor:pointer;">None</MudLink>
                 </MudTooltip>
-                @if (_globalChannelSearchResults.Count == 0)
-                {
-                    <MudTooltip Text="Exclude all visible groups from output" Arrow="true" Placement="Placement.Bottom">
-                        <MudLink Typo="Typo.caption" Color="Color.Error"
-                                 OnClick="@(() => BulkSetDecisionForVisibleAsync("exclude"))"
-                                 Style="cursor:pointer;">Exclude</MudLink>
-                    </MudTooltip>
-                }
+                <MudTooltip Text="Exclude all visible groups from output" Arrow="true" Placement="Placement.Bottom">
+                    <MudLink Typo="Typo.caption" Color="Color.Error"
+                             OnClick="@(() => BulkSetDecisionForVisibleAsync("exclude"))"
+                             Style="cursor:pointer;">Exclude</MudLink>
+                </MudTooltip>
             }
         </MudStack>
     </MudPaper>
@@ -168,7 +165,7 @@
             .ToHashSet(StringComparer.Ordinal);
 
         var liveFilters = _allFilters
-            .Where(f => (f.ProviderGroupContentType is "live" or "mixed") && !cgLinkedGroupIds.Contains(f.ProviderGroupId))
+            .Where(f => (f.ProviderGroupContentType is "live" or "mixed") && IsProviderShown(f) && !cgLinkedGroupIds.Contains(f.ProviderGroupId))
             .ToList();
 
         // Standalone: no OutputName. VirtualParent members: share an OutputName.
@@ -213,7 +210,27 @@
         var newCount        = standaloneNew + vpNew;
         var totalChSelected = standaloneChSelected + vpChSelected + cgChSelected;
 
+        var providerNames = _allFilters
+            .Where(f => f.ProviderGroupContentType is "live" or "mixed")
+            .Select(f => f.ProviderName)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
         <MudStack Row="true" Spacing="1" Class="mb-2" Wrap="Wrap.Wrap" AlignItems="AlignItems.Center">
+            @if (providerNames.Count > 1)
+            {
+                <MudText Typo="Typo.caption" Color="Color.Secondary">Providers:</MudText>
+                @foreach (var name in providerNames)
+                {
+                    <ChipFilterToggle Label="@name"
+                                      Color="Color.Primary"
+                                      IsActive="@_providerFilter.Contains(name)"
+                                      TooltipText="@($"Show only groups and channels from {name}. Click to toggle this filter; with none chosen, every provider is shown.")"
+                                      OnClick="@((_) => ToggleProviderFilterAsync(name))" />
+                }
+                <MudDivider Vertical="true" FlexItem="true" />
+            }
             <ChipFilterToggle Label="@($"{totalMapped} mapped · {totalChSelected:N0} ch used")"
                               Color="Color.Success"
                               IsActive="@_decisionFilterStates.Contains("used")"
@@ -254,6 +271,22 @@
                                   TooltipText="Included groups no longer present in the provider feed. Click to toggle this filter."
                                   OnClick="@((_) => ToggleDecisionFilterState("removed"))" />
             }
+            <MudSpacer />
+            <MudSelect T="string"
+                       Value="_groupSort"
+                       ValueChanged="OnGroupSortChangedAsync"
+                       Label="Sort groups"
+                       Variant="Variant.Outlined"
+                       Margin="Margin.Dense"
+                       Dense="true"
+                       Disabled="@IsChannelSearch"
+                       Class="flex-grow-0"
+                       Style="width:170px;"
+                       AnchorOrigin="Origin.BottomLeft">
+                <MudSelectItem Value="@SortLineupFirst">In lineup first</MudSelectItem>
+                <MudSelectItem Value="@SortName">Name</MudSelectItem>
+                <MudSelectItem Value="@SortProvider">Provider</MudSelectItem>
+            </MudSelect>
         </MudStack>
     }
 
@@ -302,6 +335,74 @@
                 <li>Click <strong>Refresh Lineup</strong> in the sidebar to fetch provider data and populate groups.</li>
             </ol>
         </MudAlert>
+    }
+    else if (IsChannelSearch)
+    {
+        var hits = GetVisibleSearchHits();
+        <MudPaper Elevation="1" Class="pa-2">
+            @if (hits.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Color="Color.Secondary">
+                    @(_globalChannelSearchBusy ? "Searching…" : "No channels match. Excluded groups are searched only while the excluded filter is on.")
+                </MudText>
+            }
+            else
+            {
+                <Virtualize Items="@hits" Context="hit" ItemSize="44" OverscanCount="5">
+                    @{
+                        var hitFilter = hit.Filter;
+                        var hitFilterId = hitFilter.ProfileGroupFilterId;
+                        var hitId = hit.Channel.ProviderChannelId;
+                        var hitCanSelect = !IsExcluded(hitFilter) && IsManualMode(hitFilter);
+                        var hitLoaded = _channelSelections.TryGetValue(hitFilterId, out var hitSelections);
+                        var hitSelected = hitLoaded ? hitSelections!.GetValueOrDefault(hitId) : hit.Channel.IsSelected;
+                        var hitNumber = hitLoaded
+                            ? _channelNumbers.GetValueOrDefault(hitFilterId)?.GetValueOrDefault(hitId)
+                            : hit.Channel.ChannelNumber;
+                    }
+                    <div @key="@((hitFilterId, hitId))" style="display:flex; align-items:center; gap:8px; min-height:44px; border-bottom:1px solid var(--mud-palette-divider);">
+                        <div style="width:36px; flex-shrink:0;">
+                            @if (hitCanSelect)
+                            {
+                                <MudCheckBox T="bool"
+                                             Value="@hitSelected"
+                                             ValueChanged="@(v => OnSearchHitCheckedAsync(hitFilter, hitId, v))"
+                                             Disabled="@_loadingChannels.Contains(hitFilterId)"
+                                             Size="Size.Small"
+                                             Dense="true" />
+                            }
+                        </div>
+                        <MudText Typo="Typo.body2" Style="flex:3; min-width:0;">@hit.Channel.DisplayName</MudText>
+                        <div style="flex:2; min-width:0;">
+                            <MudText Typo="Typo.caption" Style="display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"
+                                     title="@hitFilter.ProviderGroupRawName">@(hitFilter.OutputName ?? hitFilter.ProviderGroupRawName)</MudText>
+                            <MudText Typo="Typo.caption" Color="Color.Secondary" Style="display:block;">@hitFilter.ProviderName</MudText>
+                        </div>
+                        @if (!hitCanSelect)
+                        {
+                            <MudTooltip Text="@(IsExcluded(hitFilter) ? "This group is excluded from the output" : "This group is in Auto-update mode, so its channels are added automatically")" Arrow="true">
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@(IsExcluded(hitFilter) ? "excluded" : "auto")</MudChip>
+                            </MudTooltip>
+                        }
+                        <div style="width:150px; flex-shrink:0; text-align:right;">@BackupInfo(hitId)</div>
+                        <div style="width:72px; flex-shrink:0;">
+                            @if (hitCanSelect && hitSelected)
+                            {
+                                <MudNumericField T="int?"
+                                                 Value="@hitNumber"
+                                                 ValueChanged="@(v => OnSearchHitNumberChangedAsync(hitFilterId, hitId, v))"
+                                                 Placeholder="—"
+                                                 Margin="Margin.Dense"
+                                                 Variant="Variant.Outlined"
+                                                 HideSpinButtons="true"
+                                                 DebounceInterval="800"
+                                                 Immediate="true" />
+                            }
+                        </div>
+                    </div>
+                </Virtualize>
+            }
+        </MudPaper>
     }
     else if (FilteredItems.Count == 0)
     {
@@ -494,14 +595,11 @@
                         }
                         else if (_channelCache.TryGetValue(filterId, out var channels))
                         {
-                            var globalActive = _globalChannelSearchResults.Count > 0;
-                            var filterText   = globalActive ? string.Empty : _groupChannelFilter.GetValueOrDefault(filterId, string.Empty);
+                            var filterText   = _groupChannelFilter.GetValueOrDefault(filterId, string.Empty);
                             var showSelectedOnly = _groupShowSelectedOnly.Contains(filterId);
-                            var filtered     = GetFilteredGroupChannels(filterId, channels, globalActive, filterText, showSelectedOnly);
+                            var filtered     = GetFilteredGroupChannels(filterId, channels, filterText, showSelectedOnly);
                             var selections   = _channelSelections.GetValueOrDefault(filterId) ?? [];
 
-                            @if (!globalActive)
-                            {
                             <!-- Filter bar -->
                             <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Class="mb-2" Wrap="Wrap.Wrap">
                                 <MudTextField T="string"
@@ -570,17 +668,6 @@
                                     <MudText Typo="Typo.caption" Color="Color.Secondary">@channels.Count channels</MudText>
                                 }
                             </MudStack>
-                            }
-                            @if (globalActive && !isExcluded && !isAutoMode)
-                            {
-                                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Class="mb-2" Wrap="Wrap.Wrap">
-                                    <MudLink Typo="Typo.caption" OnClick="@(() => SelectAllChannelsAsync(filter))" Style="cursor:pointer;">All</MudLink>
-                                    <MudLink Typo="Typo.caption" OnClick="@(() => DeselectAllChannelsAsync(filterId))" Style="cursor:pointer;">None</MudLink>
-                                    <MudText Typo="Typo.caption" Color="Color.Secondary">
-                                        @GetSelectedChannelCount(filter) of @channels.Count selected
-                                    </MudText>
-                                </MudStack>
-                            }
 
                             @if (!isExcluded && !isAutoMode && GetSelectedChannelCount(filter) > 0)
                             {
@@ -624,6 +711,7 @@
                                             {
                                                 <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined">gone</MudChip>
                                             }
+                                            @BackupInfo(ch.ProviderChannelId)
                                             @if (!isExcluded && !isAutoMode && isSelected)
                                             {
                                                 <MudNumericField T="int?"
@@ -848,12 +936,11 @@
                     @if (isParentExpanded)
                     {
                         var parentFilterKey   = parent.OutputName;
-                        var globalActive      = _globalChannelSearchResults.Count > 0;
-                        var parentFilterText  = globalActive ? string.Empty : _parentChannelFilter.GetValueOrDefault(parentFilterKey, string.Empty);
+                        var parentFilterText  = _parentChannelFilter.GetValueOrDefault(parentFilterKey, string.Empty);
                         var showSelectedOnly  = _parentShowSelectedOnly.Contains(parentFilterKey);
                         var hiddenMembers     = _hiddenParentMembers.GetValueOrDefault(parentFilterKey) ?? new HashSet<string>();
                         var allParentChs      = GetAllParentChannels(parent);
-                        var filteredParentChs = GetFilteredParentChannelsForDisplay(parent, allParentChs, globalActive, parentFilterText, hiddenMembers, showSelectedOnly);
+                        var filteredParentChs = GetFilteredParentChannelsForDisplay(allParentChs, parentFilterText, hiddenMembers, showSelectedOnly);
                         var totalSelected     = parent.Members
                             .Where(m => !IsExcluded(m) && IsManualMode(m))
                             .Sum(GetSelectedChannelCount);
@@ -862,8 +949,6 @@
 
                         <MudDivider Class="mt-2 mb-2" />
 
-                        @if (!globalActive)
-                        {
                         <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Class="mb-2" Wrap="Wrap.Wrap">
                             <MudTextField T="string"
                                           Value="@parentFilterText"
@@ -897,15 +982,6 @@
                                 <MudText Typo="Typo.caption" Color="Color.Secondary">@allParentChs.Count channels</MudText>
                             }
                         </MudStack>
-                        }
-                        @if (globalActive && anySelectable)
-                        {
-                            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Class="mb-2" Wrap="Wrap.Wrap">
-                                <MudLink Typo="Typo.caption" OnClick="@(() => SelectVisibleParentChannelsAsync(parent, filteredParentChs))" Style="cursor:pointer;">All</MudLink>
-                                <MudLink Typo="Typo.caption" OnClick="@(() => DeselectAllParentChannelsAsync(parent))" Style="cursor:pointer;">None</MudLink>
-                                <MudText Typo="Typo.caption" Color="Color.Secondary">@totalSelected of @selectableCount selected</MudText>
-                            </MudStack>
-                        }
 
                         @if (anySelectable && totalSelected > 0)
                         {
@@ -922,9 +998,7 @@
                                 {
                                     var pmId    = pm.ProfileGroupFilterId;
                                     var pmVis   = !hiddenMembers.Contains(pmId);
-                                    var pmCount = globalActive
-                                        ? (_globalChannelSearchResults.TryGetValue(pmId, out var pmSearchChs) ? pmSearchChs.Count : 0)
-                                        : (_channelCache.TryGetValue(pmId, out var pmChs) ? pmChs.Count : (pm.ChannelCount ?? 0));
+                                    var pmCount = _channelCache.TryGetValue(pmId, out var pmChs) ? pmChs.Count : (pm.ChannelCount ?? 0);
                                     <MudChip T="string"
                                              Color="@(pmVis ? Color.Primary : Color.Default)"
                                              Variant="@(pmVis ? Variant.Filled : Variant.Outlined)"
@@ -983,6 +1057,7 @@
                                         {
                                             <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined">gone</MudChip>
                                         }
+                                        @BackupInfo(ch.ProviderChannelId)
                                         @if (canSelect && isSelected)
                                         {
                                             <MudNumericField T="int?"
@@ -1214,6 +1289,7 @@
                                         </MudText>
                                     </MudTooltip>
                                     <MudText Typo="Typo.caption" Color="Color.Secondary" Style="white-space:nowrap;">@ch.GroupTitle</MudText>
+                                    @BackupInfo(ch.ProviderChannelId, cg.CustomGroupId)
                                     @if (chPending)
                                     {
                                         <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined">pending</MudChip>
@@ -1287,14 +1363,37 @@
                 }
                 else
                 {
-                    <Virtualize Items="@_panelItems" Context="item" ItemSize="22">
-                        <MudTooltip Text="@(item.IsLive ? "Live — in current output" : "Pending rebuild")" Arrow="true" Placement="Placement.Left">
-                            <div class="panel-channel-row panel-channel-link" @onclick="@(() => NavigateToGroupAsync(item))">
-                                <span class="ch-dot @(item.IsLive ? "ch-dot-live" : "ch-dot-pending")"></span>
-                                <span class="ch-num">@(item.ChannelNumber?.ToString() ?? "—")</span>
-                                <span class="ch-name">@item.DisplayName</span>
+                    <Virtualize Items="@_panelRows" Context="row" ItemSize="22">
+                        @{ var item = row.Item; }
+                        @if (row.Rank is int rank)
+                        {
+                            var source = item.Sources[rank];
+                            var sourceText = $"{ChannelSourceDto.RankName(rank)}: {source.DisplayName} ({source.ProviderName})";
+                            <div class="panel-channel-row panel-backup-row" title="@($"{sourceText}{(source.Available ? "" : ", skipped for now")} — click to change")"
+                                 @onclick="@(() => OpenSourcesAsync(item))">
+                                <span class="ch-name">@sourceText</span>
                             </div>
-                        </MudTooltip>
+                            return;
+                        }
+                        <div class="panel-channel-row">
+                            <MudTooltip Text="@(item.IsLive ? "Live — in current output" : "Pending rebuild")" Arrow="true" Placement="Placement.Left"
+                                        RootClass="panel-channel-row-main">
+                                <div class="panel-channel-target panel-channel-link" @onclick="@(() => NavigateToGroupAsync(item))">
+                                    <span class="ch-dot @(item.IsLive ? "ch-dot-live" : "ch-dot-pending")"></span>
+                                    <span class="ch-num">@(item.ChannelNumber?.ToString() ?? "—")</span>
+                                    <span class="ch-name">@item.DisplayName</span>
+                                </div>
+                            </MudTooltip>
+                            @if (item.BackupCount > 0)
+                            {
+                                <MudTooltip Text="@GetSourcesTooltip(item)" Arrow="true" Placement="Placement.Left">
+                                    <MudIconButton Icon="@Icons.Material.Filled.AltRoute" Size="Size.Small" aria-label="Backup sources"
+                                                   Color="Color.Primary"
+                                                   Style="padding:0; font-size:1rem;"
+                                                   OnClick="@(() => OpenSourcesAsync(item))" />
+                                </MudTooltip>
+                            }
+                        </div>
                     </Virtualize>
                 }
             </div>
@@ -1712,11 +1811,19 @@
 
     private string _globalChannelFilter = string.Empty;
     private bool _globalChannelSearchBusy;
-    private Dictionary<string, List<ChannelSearchItemDto>> _globalChannelSearchResults = [];
-    private Dictionary<string, HashSet<string>> _globalChannelSearchHitIds = [];
+    private List<ChannelSearchHit> _channelSearchHits = [];
     private CancellationTokenSource? _globalSearchDebounceCts;
-    private HashSet<string> _searchAutoExpandedGroups = [];
-    private HashSet<string> _searchAutoExpandedParents = [];
+
+    // A search of two characters or more replaces the group list with the matching channels.
+    private bool IsChannelSearch => _globalChannelFilter.Trim().Length >= 2;
+
+    // Empty shows every provider.
+    private readonly HashSet<string> _providerFilter = new(StringComparer.Ordinal);
+
+    private const string SortLineupFirst = "lineup";
+    private const string SortName = "name";
+    private const string SortProvider = "provider";
+    private string _groupSort = SortLineupFirst;
 
     private string? _editingFilterId;
     private string _editNameText = string.Empty;
@@ -1751,6 +1858,12 @@
     private bool _panelOpen = true;
     private int _panelWidth = 280;
     private List<MappedChannelPanelItem> _panelItems = [];
+    // Each channel followed by its backups; Rank is the position in the channel's sources, null for the channel itself.
+    private List<(MappedChannelPanelItem Item, int? Rank)> _panelRows = [];
+    private ILookup<string, (MappedChannelPanelItem Item, int Rank)> _backupUses =
+        Array.Empty<(MappedChannelPanelItem, int)>().ToLookup(_ => string.Empty);
+    private ILookup<(string ProviderChannelId, string? CustomGroupId), MappedChannelPanelItem> _panelItemsByChannel =
+        Array.Empty<MappedChannelPanelItem>().ToLookup(x => (x.ProviderChannelId, x.CustomGroupId));
     private IJSObjectReference? _panelResizeHandle;
     private bool _panelResizeInitializing;
 
@@ -1777,6 +1890,26 @@
     {
         if (!_decisionFilterStates.Remove(state))
             _decisionFilterStates.Add(state);
+    }
+
+    private bool IsProviderShown(GroupFilterDto filter) =>
+        _providerFilter.Count == 0 || _providerFilter.Contains(filter.ProviderName);
+
+    private async Task ToggleProviderFilterAsync(string providerName)
+    {
+        if (!_providerFilter.Remove(providerName))
+            _providerFilter.Add(providerName);
+
+        if (IsChannelSearch)
+            await ExecuteGlobalChannelSearchAsync(_globalChannelFilter.Trim());
+    }
+
+    private async Task OnGroupSortChangedAsync(string sort)
+    {
+        _groupSort = sort;
+        RebuildDisplayOrder();
+        try { await JS.InvokeVoidAsync("localStorage.setItem", "m3undle:mapping-group-sort", sort); }
+        catch { }
     }
 
     private static bool IsExcluded(GroupFilterDto filter) =>
@@ -1976,43 +2109,44 @@
                     _                 => false,
                 };
 
-            Func<object, bool> channelSearchMatch = _globalChannelSearchResults.Count == 0
-                ? _ => true
-                : o => o switch
-                {
-                    GroupFilterDto f => _globalChannelSearchResults.ContainsKey(f.ProfileGroupFilterId),
-                    VirtualParent p  => p.Members.Any(m => _globalChannelSearchResults.ContainsKey(m.ProfileGroupFilterId)),
-                    CustomGroupDto _ => true,
-                    _                => false,
-                };
+            Func<object, bool> providerMatch = o => o switch
+            {
+                GroupFilterDto f => IsProviderShown(f),
+                VirtualParent p  => p.Members.Any(IsProviderShown),
+                _                => true,
+            };
 
             return _displayOrderIds
                 .Where(id => allItems.ContainsKey(id))
                 .Select(id => allItems[id])
                 .Where(decisionMatch)
                 .Where(searchMatch)
-                .Where(channelSearchMatch)
+                .Where(providerMatch)
                 .ToList();
     }
 
     private void RebuildDisplayOrder()
     {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var entries = new List<(string Key, string SortName, bool IsNew)>();
+        var entries = _allFilters
+            .Where(f => f.ProviderGroupContentType is "live" or "mixed")
+            .GroupBy(f => f.OutputName is not null ? $"parent:{f.OutputName}" : f.ProfileGroupFilterId, StringComparer.OrdinalIgnoreCase)
+            .Select(g => (
+                g.Key,
+                Name: g.First().OutputName ?? g.First().ProviderGroupRawName,
+                Provider: g.Min(f => f.ProviderName) ?? string.Empty,
+                InLineup: g.Any(f => IsIncluded(f) && GetSelectedChannelCount(f) > 0)))
+            .Concat(_customGroups.Select(cg => (
+                Key: $"cg:{cg.CustomGroupId}",
+                cg.Name,
+                Provider: string.Empty,
+                InLineup: IsCgIncluded(cg) && cg.SelectedChannelCount > 0)));
 
-        foreach (var f in _allFilters.Where(f => f.ProviderGroupContentType is "live" or "mixed"))
-        {
-            var key = f.OutputName is not null ? $"parent:{f.OutputName}" : f.ProfileGroupFilterId;
-            var sortName = f.OutputName ?? f.ProviderGroupRawName;
-            if (seen.Add(key))
-                entries.Add((key, sortName, f.IsNew));
-        }
-
-        foreach (var cg in _customGroups)
-            entries.Add(($"cg:{cg.CustomGroupId}", cg.Name, false));
-
+        // Punctuation is ignored, so "24/7 | Movies" and "24/7 Movies" sort together.
         _displayOrderIds = entries
-            .OrderBy(e => e.SortName, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(e => _groupSort == SortLineupFirst && !e.InLineup)
+            .ThenBy(e => _groupSort == SortProvider ? e.Provider : string.Empty, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(e => M3Undle.Core.Epg.EpgChannelMatcher.NormalizeName(e.Name), StringComparer.Ordinal)
+            .ThenBy(e => e.Provider, StringComparer.OrdinalIgnoreCase)
             .Select(e => e.Key)
             .ToList();
     }
@@ -2089,7 +2223,10 @@
     private async Task OnProfileChangedAsync(string newProfileId)
     {
         _profileId = newProfileId;
+        _providerFilter.Clear();
         await LoadAsync();
+        if (IsChannelSearch)
+            await ExecuteGlobalChannelSearchAsync(_globalChannelFilter.Trim());
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -2113,6 +2250,13 @@
                 var panelOpenStr = await JS.InvokeAsync<string?>("localStorage.getItem", "m3undle:mapping-panel-open");
                 var panelWidthStr = await JS.InvokeAsync<string?>("localStorage.getItem", "m3undle:mapping-panel-width");
                 _panelOpen = panelOpenStr != "false";
+
+                if (await JS.InvokeAsync<string?>("localStorage.getItem", "m3undle:mapping-group-sort") is { } savedSort
+                    && savedSort is SortName or SortProvider)
+                {
+                    _groupSort = savedSort;
+                    RebuildDisplayOrder();
+                }
                 if (int.TryParse(panelWidthStr, out var pw) && pw >= 180 && pw <= 500)
                     _panelWidth = pw;
             }
@@ -2364,7 +2508,12 @@
     private async Task LoadPanelAsync()
     {
         if (_profileId is null) return;
-        try { _panelItems = await ChannelMappingPageService.GetMappedChannelsPanelAsync(_profileId, _cts.Token); }
+        try
+        {
+            _panelItems = await ChannelMappingPageService.GetMappedChannelsPanelAsync(_profileId, _cts.Token);
+            _panelItemsByChannel = _panelItems.ToLookup(x => (x.ProviderChannelId, x.CustomGroupId));
+            IndexBackups();
+        }
         catch (OperationCanceledException) { }
         catch { }
     }
@@ -2386,8 +2535,109 @@
     private static string SanitizeDomId(string name) =>
         string.Concat(name.Select(c => char.IsLetterOrDigit(c) ? char.ToLowerInvariant(c) : '-'));
 
+    private bool IsBackupBlocked(MappedChannelPanelItem item) => item.ChannelId is null && _isRefreshing;
+
+    private string GetSourcesTooltip(MappedChannelPanelItem item) => item switch
+    {
+        _ when IsBackupBlocked(item) => "Available when the current build finishes",
+        { BackupCount: 0 } => "Add a backup source",
+        { BackupCount: 1 } => "1 backup source — click to change",
+        _ => $"{item.BackupCount} backup sources — click to change",
+    };
+
+    private void IndexBackups()
+    {
+        // A channel that still plays from its own provider channel first says so by its number alone.
+        var uses = _panelItems
+            .SelectMany(item => item.Sources.Select((source, rank) => (Item: item, Rank: rank, source.ProviderChannelId)))
+            .Where(x => x.Rank > 0 || x.ProviderChannelId != x.Item.ProviderChannelId)
+            .ToList();
+        _backupUses = uses.ToLookup(x => x.ProviderChannelId, x => (x.Item, x.Rank));
+
+        var ranks = uses.ToLookup(x => x.Item, x => x.Rank);
+        _panelRows = _panelItems
+            .SelectMany(item => ranks[item].Select(rank => (item, (int?)rank)).Prepend((item, null)))
+            .ToList();
+    }
+
+    // The channels this one is a backup for, then the button to give it backups of its own.
+    private RenderFragment BackupInfo(string providerChannelId, string? customGroupId = null)
+        => @<text>
+            @foreach (var (item, rank) in _backupUses[providerChannelId])
+            {
+                var role = ChannelSourceDto.RankName(rank);
+                var available = item.Sources[rank].Available;
+                <MudTooltip Text="@($"{role} for {item.ChannelNumber} {item.DisplayName}{(available ? "" : ", skipped for now")} — click to change")"
+                            Arrow="true" Placement="Placement.Left">
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@(available ? Color.Primary : Color.Warning)"
+                             Style="cursor:pointer;" OnClick="@(() => OpenSourcesAsync(item))">
+                        @(item.ChannelNumber is int number ? $"{number} · {role}" : role)
+                    </MudChip>
+                </MudTooltip>
+            }
+            @BackupButton(providerChannelId, customGroupId)
+        </text>;
+
+    // Shown on a channel's own row once it is in the lineup; nothing to add a backup to before that.
+    private RenderFragment? BackupButton(string providerChannelId, string? customGroupId)
+    {
+        if (_panelItemsByChannel[(providerChannelId, customGroupId)].FirstOrDefault() is not { } item)
+            return null;
+
+        return @<MudTooltip Text="@GetSourcesTooltip(item)" Arrow="true" Placement="Placement.Left">
+            <MudButton Variant="Variant.Text" Size="Size.Small" StartIcon="@Icons.Material.Filled.AltRoute"
+                       Color="@(item.BackupCount > 0 ? Color.Primary : Color.Default)"
+                       Disabled="@IsBackupBlocked(item)"
+                       Style="white-space:nowrap;"
+                       OnClick="@(() => OpenSourcesAsync(item))">
+                @(item.BackupCount switch { 0 => "Add backup", 1 => "1 backup", _ => $"{item.BackupCount} backups" })
+            </MudButton>
+        </MudTooltip>;
+    }
+
+    private async Task OpenSourcesAsync(MappedChannelPanelItem item)
+    {
+        if (_profileId is null) return;
+
+        try { item.ChannelId = await ChannelMappingPageService.GetOrAddStoredChannelAsync(_profileId, item, _cts.Token); }
+        catch (OperationCanceledException) { return; }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Failed to open backups: {ex.Message}", Severity.Error);
+            return;
+        }
+
+        if (item.ChannelId is null)
+        {
+            Snackbar.Add("A build is running. Add the backup when it has finished.", Severity.Warning);
+            return;
+        }
+
+        var dialog = await DialogService.ShowAsync<ChannelSourcesDialog>(
+            $"Sources for {item.DisplayName}",
+            new DialogParameters<ChannelSourcesDialog>
+            {
+                { x => x.ProfileId, _profileId },
+                { x => x.ChannelId, item.ChannelId },
+            },
+            new DialogOptions { MaxWidth = MaxWidth.Medium, CloseButton = true });
+
+        // Backups change nothing else on the page, so nothing is reloaded.
+        if (await dialog.Result is { Canceled: false, Data: List<ChannelSourceDto> sources })
+        {
+            item.Sources = sources;
+            IndexBackups();
+        }
+    }
+
     private async Task NavigateToGroupAsync(MappedChannelPanelItem item)
     {
+        // The group may be hidden by a search or a provider filter.
+        if (IsChannelSearch)
+            await OnGlobalChannelFilterChanged(string.Empty);
+        if (!_allFilters.Any(f => f.ProfileGroupFilterId == item.FilterId && IsProviderShown(f)))
+            _providerFilter.Clear();
+
         if (item.CustomGroupId is not null)
         {
             var custom = _customGroups.FirstOrDefault(g => g.CustomGroupId == item.CustomGroupId);
@@ -2574,7 +2824,7 @@
         var groupIds = FilteredItems.SelectMany(item => item switch
         {
             GroupFilterDto f => (IEnumerable<string>)[f.ProviderGroupId],
-            VirtualParent p  => p.Members.Select(m => m.ProviderGroupId),
+            VirtualParent p  => p.Members.Where(IsProviderShown).Select(m => m.ProviderGroupId),
             _                => [],
         }).Distinct().ToList();
 
@@ -2633,7 +2883,7 @@
             var allFilterIds = FilteredItems.SelectMany(item => item switch
             {
                 GroupFilterDto f when !IsExcluded(f) && IsManualMode(f) => (IEnumerable<string>)[f.ProfileGroupFilterId],
-                VirtualParent p => p.Members.Where(m => !IsExcluded(m) && IsManualMode(m)).Select(m => m.ProfileGroupFilterId),
+                VirtualParent p => p.Members.Where(m => IsProviderShown(m) && !IsExcluded(m) && IsManualMode(m)).Select(m => m.ProfileGroupFilterId),
                 _ => [],
             }).Distinct().ToList();
 
@@ -2683,7 +2933,7 @@
         var filterIds = FilteredItems.SelectMany(item => item switch
         {
             GroupFilterDto f when !IsExcluded(f) && IsManualMode(f) => (IEnumerable<string>)[f.ProfileGroupFilterId],
-            VirtualParent p => p.Members.Where(m => !IsExcluded(m) && IsManualMode(m)).Select(m => m.ProfileGroupFilterId),
+            VirtualParent p => p.Members.Where(m => IsProviderShown(m) && !IsExcluded(m) && IsManualMode(m)).Select(m => m.ProfileGroupFilterId),
             _ => [],
         }).Where(id => _channelSelections.ContainsKey(id)).Distinct().ToList();
 
@@ -2840,8 +3090,6 @@
             await PatchFilterAsync(member, req, f => f.OutputName = newName);
         }
 
-        if (!string.IsNullOrWhiteSpace(_globalChannelFilter) && _globalChannelFilter.Trim().Length >= 2)
-            await ExecuteGlobalChannelSearchAsync(_globalChannelFilter.Trim());
     }
 
     private async Task CommitEditAsync(GroupFilterDto filter)
@@ -2861,8 +3109,6 @@
         });
 
         // Re-run channel search so newly created/modified VirtualParents auto-expand.
-        if (!string.IsNullOrWhiteSpace(_globalChannelFilter) && _globalChannelFilter.Trim().Length >= 2)
-            await ExecuteGlobalChannelSearchAsync(_globalChannelFilter.Trim());
     }
 
     private async Task UnmergeAsync(GroupFilterDto filter)
@@ -3162,25 +3408,12 @@
     }
 
     private List<ParentChannelEntry> GetFilteredParentChannelsForDisplay(
-        VirtualParent parent,
         List<ParentChannelEntry> all,
-        bool globalActive,
         string filterText,
         HashSet<string> hiddenMembers,
         bool showSelectedOnly = false)
     {
-        IEnumerable<ParentChannelEntry> result;
-
-        if (globalActive)
-        {
-            result = all.Where(e =>
-                _globalChannelSearchHitIds.TryGetValue(e.Filter.ProfileGroupFilterId, out var hitIds) &&
-                hitIds.Contains(e.Channel.ProviderChannelId));
-        }
-        else
-        {
-            result = GetFilteredParentChannels(all, filterText);
-        }
+        IEnumerable<ParentChannelEntry> result = GetFilteredParentChannels(all, filterText);
 
         if (showSelectedOnly)
             result = result.Where(e =>
@@ -3197,19 +3430,12 @@
     private List<ProviderChannelSelectDto> GetFilteredGroupChannels(
         string filterId,
         List<ProviderChannelSelectDto> channels,
-        bool globalActive,
         string filterText,
         bool showSelectedOnly = false)
     {
         List<ProviderChannelSelectDto> result;
 
-        if (globalActive)
-        {
-            if (!_globalChannelSearchHitIds.TryGetValue(filterId, out var hitIds))
-                return [];
-            result = channels.Where(c => hitIds.Contains(c.ProviderChannelId)).ToList();
-        }
-        else if (string.IsNullOrWhiteSpace(filterText))
+        if (string.IsNullOrWhiteSpace(filterText))
         {
             result = channels;
         }
@@ -3238,15 +3464,8 @@
 
         if (string.IsNullOrWhiteSpace(value) || value.Trim().Length < 2)
         {
-            _globalChannelSearchResults.Clear();
-            _globalChannelSearchHitIds.Clear();
+            _channelSearchHits = [];
             _globalChannelSearchBusy = false;
-            foreach (var id in _searchAutoExpandedGroups)
-                _expandedGroups.Remove(id);
-            foreach (var name in _searchAutoExpandedParents)
-                _expandedParents.Remove(name);
-            _searchAutoExpandedGroups.Clear();
-            _searchAutoExpandedParents.Clear();
             StateHasChanged();
             return;
         }
@@ -3269,48 +3488,10 @@
 
         try
         {
-            var results = await ChannelMappingPageService.SearchChannelsAsync(_profileId, term, _cts.Token);
-            _globalChannelSearchResults = results.ToDictionary(r => r.FilterId, r => r.Channels);
-            _globalChannelSearchHitIds = results.ToDictionary(
-                r => r.FilterId,
-                r => r.Channels.Select(c => c.ProviderChannelId).ToHashSet(StringComparer.Ordinal),
-                StringComparer.Ordinal);
-
-            var channelLoadTasks = new List<Task>();
-            var expandedParentNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var result in results)
-            {
-                var filter = _allFilters.FirstOrDefault(f => f.ProfileGroupFilterId == result.FilterId);
-                if (filter is null) continue;
-
-                if (filter.OutputName is null)
-                {
-                    if (!_expandedGroups.Contains(result.FilterId))
-                    {
-                        _expandedGroups.Add(result.FilterId);
-                        _searchAutoExpandedGroups.Add(result.FilterId);
-                        if (!_channelCache.ContainsKey(result.FilterId))
-                            channelLoadTasks.Add(LoadChannelsAsync(result.FilterId));
-                    }
-                }
-                else
-                {
-                    if (expandedParentNames.Add(filter.OutputName) && !_expandedParents.Contains(filter.OutputName))
-                    {
-                        _expandedParents.Add(filter.OutputName);
-                        _searchAutoExpandedParents.Add(filter.OutputName);
-                        foreach (var member in _allFilters.Where(f => string.Equals(f.OutputName, filter.OutputName, StringComparison.OrdinalIgnoreCase)))
-                        {
-                            if (!_channelCache.ContainsKey(member.ProfileGroupFilterId))
-                                channelLoadTasks.Add(LoadChannelsAsync(member.ProfileGroupFilterId));
-                        }
-                    }
-                }
-            }
-
-            if (channelLoadTasks.Count > 0)
-                await Task.WhenAll(channelLoadTasks);
+            var hits = await ChannelMappingPageService.SearchChannelsAsync(_profileId, term, _providerFilter, _cts.Token);
+            // A slower search for earlier text must not replace the latest results.
+            if (term == _globalChannelFilter.Trim())
+                _channelSearchHits = hits;
         }
         catch (OperationCanceledException) { }
         finally
@@ -3318,6 +3499,41 @@
             _globalChannelSearchBusy = false;
             StateHasChanged();
         }
+    }
+
+    private sealed record SearchRow(GroupFilterDto Filter, ChannelSearchHit Channel);
+
+    private List<SearchRow> GetVisibleSearchHits()
+    {
+        var filters = _allFilters.ToDictionary(f => f.ProfileGroupFilterId, StringComparer.Ordinal);
+        var showExcluded = _decisionFilterStates.Contains("exclude");
+        return _channelSearchHits
+            .Where(h => filters.ContainsKey(h.FilterId))
+            .Select(h => new SearchRow(filters[h.FilterId], h))
+            .Where(x => IsProviderShown(x.Filter)
+                        && (showExcluded || !IsExcluded(x.Filter))
+                        && (_searchPredicate is null || _searchPredicate(x.Filter.OutputName ?? x.Filter.ProviderGroupRawName)))
+            .ToList();
+    }
+
+    // Saving writes a group's whole selection, so the group is loaded before its first change.
+    private async Task<bool> EnsureChannelsLoadedAsync(string filterId)
+    {
+        if (!_channelCache.ContainsKey(filterId))
+            await LoadChannelsAsync(filterId);
+        return _channelCache.ContainsKey(filterId);
+    }
+
+    private async Task OnSearchHitCheckedAsync(GroupFilterDto filter, string channelId, bool isChecked)
+    {
+        if (await EnsureChannelsLoadedAsync(filter.ProfileGroupFilterId))
+            await OnChannelChecked(filter, channelId, isChecked);
+    }
+
+    private async Task OnSearchHitNumberChangedAsync(string filterId, string channelId, int? value)
+    {
+        if (await EnsureChannelsLoadedAsync(filterId))
+            await OnChannelNumberChanged(filterId, channelId, value);
     }
 
     private async Task SelectVisibleParentChannelsAsync(VirtualParent parent, IEnumerable<ParentChannelEntry> visible)

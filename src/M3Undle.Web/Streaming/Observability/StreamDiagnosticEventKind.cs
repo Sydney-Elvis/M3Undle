@@ -42,4 +42,10 @@ public enum StreamDiagnosticEventKind
     /// available instead — a deliberate, logged discontinuity rather than a silent one.
     /// </summary>
     RecoveryStaleResumeAccepted = 33,
+
+    /// <summary>A channel with backups passed over this source; the message says why.</summary>
+    SourceSkipped = 34,
+
+    /// <summary>A channel with backups is playing from this source instead of its first one.</summary>
+    BackupSourceSelected = 35,
 }

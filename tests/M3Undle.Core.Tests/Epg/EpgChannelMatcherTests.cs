@@ -110,6 +110,60 @@ public sealed class EpgChannelMatcherTests
     }
 
     [TestMethod]
+    public void FindBestMatch_EqualFuzzyScores_ReturnsEarliestGuideChannel()
+    {
+        var index = new EpgChannelIndex([
+            new EpgChannelRecord("source-1", "unrelated", "Weather", null),
+            new EpgChannelRecord("source-1", "first", "Alpha News East", null),
+            new EpgChannelRecord("source-1", "second", "News Alpha West", null)]);
+
+        Assert.AreEqual("first", index.FindBestMatch(new EpgChannelMatchCandidate("News Alpha", null, null))?.Channel.XmltvChannelId);
+    }
+
+    [TestMethod]
+    public void FindBestMatch_RepeatedWords_CountOnce()
+    {
+        var match = new EpgChannelIndex([new EpgChannelRecord("source-1", "a", "Movie Movie Max", null)])
+            .FindBestMatch(new EpgChannelMatchCandidate("Movie Max Max HD", null, null));
+
+        Assert.AreEqual(2f / 3f, match!.Confidence, 0.0001f);
+    }
+
+    // The word index must give exactly what scoring every guide channel gives.
+    [TestMethod]
+    public void FindBestMatch_FuzzyResults_EqualFullScan()
+    {
+        string[] words = ["News", "Sports", "Movie", "Kids", "East", "West", "HD", "Plus", "One", "TV"];
+        var random = new Random(7);
+        string Name() => string.Join(' ', Enumerable.Range(0, random.Next(1, 6)).Select(_ => words[random.Next(words.Length)]));
+        var guide = Enumerable.Range(0, 300).Select(i => new EpgChannelRecord("source-1", $"g{i}", Name(), null)).ToList();
+        var index = new EpgChannelIndex(guide);
+        var fuzzy = 0;
+
+        for (var i = 0; i < 300; i++)
+        {
+            var name = Name() + (i % 2 == 0 ? " Extra" : "");
+            var actual = index.FindBestMatch(new EpgChannelMatchCandidate(name, null, null));
+            if (actual is { Mode: not "auto_fuzzy" }) continue;
+
+            var query = EpgChannelMatcher.Tokenize(name).ToHashSet();
+            var expected = guide
+                .Select(g => (g, Words: EpgChannelMatcher.Tokenize(g.DisplayName).ToHashSet()))
+                .Select(x => (x.g, Score: (float)x.Words.Intersect(query).Count() / x.Words.Union(query).Count()))
+                .Where(x => x.Score >= 0.6f)
+                .OrderByDescending(x => x.Score)
+                .FirstOrDefault();
+
+            Assert.AreEqual(expected.g?.XmltvChannelId, actual?.Channel.XmltvChannelId, name);
+            if (actual is null) continue;
+            Assert.AreEqual(expected.Score, actual.Confidence, name);
+            fuzzy++;
+        }
+
+        Assert.IsGreaterThan(20, fuzzy, "The sample must exercise fuzzy matching.");
+    }
+
+    [TestMethod]
     public void FindBestMatch_NoMatch_ReturnsNull()
     {
         var match = EpgChannelMatcher.FindBestMatch(

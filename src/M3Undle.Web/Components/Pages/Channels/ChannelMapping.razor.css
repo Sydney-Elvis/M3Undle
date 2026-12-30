@@ -62,7 +62,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 2px 8px;
+    padding: 1px 8px;
     font-size: 0.75rem;
     line-height: 1.4;
     cursor: default;
@@ -73,7 +73,25 @@
     background: var(--mud-palette-action-hover);
 }
 
+::deep .panel-channel-row-main {
+    flex: 1;
+    min-width: 0;
+}
+
+.panel-channel-target {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
 .panel-channel-link {
+    cursor: pointer;
+}
+
+.panel-backup-row {
+    padding-left: 62px;
+    color: var(--mud-palette-text-secondary);
     cursor: pointer;
 }
 

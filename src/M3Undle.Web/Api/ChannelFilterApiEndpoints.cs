@@ -32,6 +32,10 @@ public static class ChannelFilterApiEndpoints
         profiles.MapPut("/{profileId}/group-filters/{filterId}/channel-selections", UpdateChannelSelectionsAsync).WithSummary("Update channel selections");
         profiles.MapGet("/{profileId}/review-queue", ListReviewQueueAsync).WithSummary("List review queue");
         profiles.MapPost("/{profileId}/review-queue/bulk-state", BulkSetReviewQueueStateAsync).WithSummary("Bulk update review queue state");
+        profiles.MapGet("/{profileId}/published-channels", ListPublishedChannelsAsync).WithSummary("List published live channels");
+        profiles.MapGet("/{profileId}/published-channels/{channelId}/sources", GetChannelSourcesAsync).WithSummary("Get a channel's sources in order");
+        profiles.MapPut("/{profileId}/published-channels/{channelId}/sources", SetChannelSourcesAsync).WithSummary("Set a channel's sources in order");
+        profiles.MapGet("/{profileId}/source-candidates", SearchSourceCandidatesAsync).WithSummary("Search channels that can be a source");
 
         app.MapGet("/api/v1/channel-stats", GetChannelStatsAsync)
             .RequireAuthorization(UiAccessPolicy.Name)
@@ -40,6 +44,48 @@ public static class ChannelFilterApiEndpoints
 
         return app;
     }
+
+    // -------------------------------------------------------------------------
+    // Channel sources
+    // -------------------------------------------------------------------------
+
+    private static async Task<Ok<List<PublishedChannelDto>>> ListPublishedChannelsAsync(
+        string profileId,
+        ChannelSourceService sources,
+        CancellationToken cancellationToken)
+        => TypedResults.Ok(await sources.ListChannelsAsync(profileId, cancellationToken));
+
+    private static async Task<Results<Ok<ChannelSourcesDto>, NotFound>> GetChannelSourcesAsync(
+        string profileId,
+        string channelId,
+        ChannelSourceService sources,
+        CancellationToken cancellationToken)
+        => await sources.GetAsync(profileId, channelId, cancellationToken) is { } result
+            ? TypedResults.Ok(result)
+            : TypedResults.NotFound();
+
+    private static async Task<Results<Ok<ChannelSourcesDto>, NotFound, ValidationProblem>> SetChannelSourcesAsync(
+        string profileId,
+        string channelId,
+        SetChannelSourcesRequest request,
+        ChannelSourceService sources,
+        CancellationToken cancellationToken)
+    {
+        var (found, error) = await sources.SetAsync(profileId, channelId, request.ProviderChannelIds, cancellationToken);
+        if (!found)
+            return TypedResults.NotFound();
+        if (error is not null)
+            return TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["providerChannelIds"] = [error] });
+
+        return TypedResults.Ok((await sources.GetAsync(profileId, channelId, cancellationToken))!);
+    }
+
+    private static async Task<Ok<List<ChannelSourceDto>>> SearchSourceCandidatesAsync(
+        string profileId,
+        string? q,
+        ChannelSourceService sources,
+        CancellationToken cancellationToken)
+        => TypedResults.Ok(await sources.SearchCandidatesAsync(profileId, q, cancellationToken));
 
     // -------------------------------------------------------------------------
     // Active profile

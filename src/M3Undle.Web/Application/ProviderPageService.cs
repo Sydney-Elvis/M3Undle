@@ -217,7 +217,7 @@ public sealed class ProviderPageService(
             }
         }
 
-        ApplyProviderProfiles(db, provider.ProviderId, profileIdsToApply);
+        await ProfileProviderLinks.ApplyAsync(db, provider.ProviderId, profileIdsToApply, cancellationToken);
         try
         {
             await db.SaveChangesAsync(cancellationToken);
@@ -230,7 +230,7 @@ public sealed class ProviderPageService(
         var linkedProfileId = profileIdsToApply.FirstOrDefault();
         if (!string.IsNullOrWhiteSpace(linkedProfileId))
             await AutoActivateProfileIfNoneAsync(db, linkedProfileId, cancellationToken);
-        refreshTrigger.TriggerRefresh();
+        refreshTrigger.QueueProfileUpdate(profileIdsToApply, [provider.ProviderId]);
 
         var dto = (await BuildProviderDtosAsync(db, [provider], cancellationToken)).Single();
         eventBus.Publish(AppEventKind.ProviderChanged);
@@ -329,6 +329,7 @@ public sealed class ProviderPageService(
             return FirstError(validationErrors);
 
         provider.Name = request.Name.Trim();
+        var wasEnabled = provider.Enabled;
         provider.Enabled = request.Enabled;
         provider.TimeoutSeconds = request.TimeoutSeconds;
         provider.MaxConcurrentStreams = request.MaxConcurrentStreams is > 0 ? request.MaxConcurrentStreams : null;
@@ -354,9 +355,8 @@ public sealed class ProviderPageService(
             provider.UserAgent = string.IsNullOrWhiteSpace(request.UserAgent) ? null : request.UserAgent.Trim();
         }
 
-        var existingLinks = await db.ProfileProviders.Where(x => x.ProviderId == providerId).ToListAsync(cancellationToken);
-        db.ProfileProviders.RemoveRange(existingLinks);
-        ApplyProviderProfiles(db, providerId, request.AssociateToProfileIds);
+        var linkChanges = await ProfileProviderLinks.ApplyAsync(db, providerId, request.AssociateToProfileIds, cancellationToken);
+        var sourceChanged = ProfileProviderLinks.IsSourceChanged(db, provider);
 
         try
         {
@@ -367,6 +367,7 @@ public sealed class ProviderPageService(
             return "Provider could not be updated due to a database conflict.";
         }
 
+        ProfileProviderLinks.QueueUpdate(refreshTrigger, providerId, wasEnabled, provider.Enabled, linkChanges, sourceChanged);
         eventBus.Publish(AppEventKind.ProviderChanged);
         return null;
     }
@@ -429,7 +430,7 @@ public sealed class ProviderPageService(
 
         await db.SaveChangesAsync(cancellationToken);
 
-        refreshTrigger.TriggerRefresh();
+        refreshTrigger.QueueRefresh();
         var dto = (await BuildProviderDtosAsync(db, [provider], cancellationToken)).Single();
         eventBus.Publish(AppEventKind.ProviderChanged);
         return (dto, null);
@@ -504,6 +505,7 @@ public sealed class ProviderPageService(
         await transaction.CommitAsync(cancellationToken);
 
         logger.LogInformation("Provider deleted: {ProviderId} '{Name}'.", providerId, provider.Name);
+        ProfileProviderLinks.QueueUpdate(refreshTrigger, providerId, provider.Enabled, isEnabled: false);
         eventBus.Publish(AppEventKind.ProviderChanged);
 
         return null;
@@ -518,12 +520,14 @@ public sealed class ProviderPageService(
         if (provider is null)
             return "Provider not found.";
 
+        var wasEnabled = provider.Enabled;
         provider.Enabled = enabled;
         provider.UpdatedUtc = DateTime.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
 
         using var logScope = logger.BeginScope(new Dictionary<string, object> { ["EventType"] = "Provider" });
         logger.LogInformation("Provider {ProviderId} enabled={Enabled}.", providerId, provider.Enabled);
+        ProfileProviderLinks.QueueUpdate(refreshTrigger, providerId, wasEnabled, provider.Enabled);
         eventBus.Publish(AppEventKind.ProviderChanged);
 
         return null;
@@ -635,7 +639,6 @@ public sealed class ProviderPageService(
             return;
 
         eventBus.Publish(AppEventKind.ProviderActivated);
-        refreshTrigger.TriggerRefresh();
     }
 
     private static async Task<Dictionary<string, string[]>> ValidateProviderRequestAsync(
@@ -775,26 +778,6 @@ public sealed class ProviderPageService(
             name = $"{baseName} {counter++}";
 
         return name;
-    }
-
-    private static void ApplyProviderProfiles(ApplicationDbContext db, string providerId, List<string>? profileIdsInput)
-    {
-        var profileIds = (profileIdsInput ?? [])
-            .Where(x => !string.IsNullOrWhiteSpace(x))
-            .Select(x => x.Trim())
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
-
-        for (var i = 0; i < profileIds.Count; i++)
-        {
-            db.ProfileProviders.Add(new ProfileProvider
-            {
-                ProviderId = providerId,
-                ProfileId = profileIds[i],
-                Priority = i + 1,
-                Enabled = true,
-            });
-        }
     }
 
     public (string BaseUrl, string Username, string Password)? ParseXtreamUrl(string url)

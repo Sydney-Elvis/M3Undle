@@ -247,42 +247,90 @@ public sealed class ChannelMappingPageService(
         return updated;
     }
 
-    public async Task<List<ChannelSearchGroupResult>> SearchChannelsAsync(
+    public const int MaxSearchResults = 500;
+
+    /// <summary>Live channels matching the search, by name. With <paramref name="providerNames"/>, only from those providers.</summary>
+    public async Task<List<ChannelSearchHit>> SearchChannelsAsync(
         string profileId,
         string? q,
+        IReadOnlyCollection<string> providerNames,
         CancellationToken cancellationToken)
     {
-        var term = q?.Trim().Replace("*", string.Empty).Replace("!", string.Empty).ToUpperInvariant() ?? string.Empty;
-        if (term.Length < 2)
+        var term = q?.Trim() ?? string.Empty;
+        if (term.Length < ChannelNameSearch.MinLength)
             return [];
 
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
 
-        var matches = await db.ProviderChannels
-            .AsNoTracking()
-            .Where(c => c.Active && EF.Functions.Like(c.DisplayName.ToUpper(), $"%{term}%"))
-            .Join(
-                db.ProfileGroupFilters.Where(f => f.ProfileId == profileId),
-                c => c.ProviderGroupId,
-                f => f.ProviderGroupId,
-                (c, f) => new { FilterId = f.ProfileGroupFilterId, c.ProviderChannelId, c.DisplayName })
-            .OrderBy(x => x.DisplayName)
-            .Take(500)
-            .ToListAsync(cancellationToken);
+        var filters = db.ProfileGroupFilters.Where(f => f.ProfileId == profileId);
+        if (providerNames.Count > 0)
+            filters = filters.Where(f => providerNames.Contains(f.ProviderGroup.Provider.Name));
 
-        return matches
-            .GroupBy(x => x.FilterId)
-            .Select(g => new ChannelSearchGroupResult
-            {
-                FilterId = g.Key,
-                Channels = g.Select(x => new ChannelSearchItemDto
-                {
-                    ProviderChannelId = x.ProviderChannelId,
-                    DisplayName = x.DisplayName,
-                }).ToList(),
-            })
-            .ToList();
+        return await db.ProviderChannels
+            .AsNoTracking()
+            .Where(c => c.Active && c.ContentType == "live")
+            .WhereNameMatches(term)
+            .Join(filters, c => c.ProviderGroupId, f => f.ProviderGroupId, (c, f) => new { Channel = c, f.ProfileGroupFilterId })
+            .OrderBy(x => x.Channel.DisplayName.ToUpper())
+            .ThenBy(x => x.Channel.ProviderChannelId)
+            .Take(MaxSearchResults)
+            .Select(x => new ChannelSearchHit(
+                x.ProfileGroupFilterId,
+                x.Channel.ProviderChannelId,
+                x.Channel.DisplayName,
+                db.ProfileGroupChannelFilters.Any(s => s.ProfileGroupFilterId == x.ProfileGroupFilterId
+                                                       && s.ProviderChannelId == x.Channel.ProviderChannelId
+                                                       && s.State == LineupReviewSemantics.ChannelStateIncluded),
+                db.ProfileGroupChannelFilters
+                    .Where(s => s.ProfileGroupFilterId == x.ProfileGroupFilterId && s.ProviderChannelId == x.Channel.ProviderChannelId)
+                    .Select(s => s.ChannelNumber)
+                    .FirstOrDefault()))
+            .ToListAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// The stored channel backups are assigned to, created when the channel has not been built yet; the
+    /// build then takes it over. Null while a build runs, which could be storing the same channel.
+    /// </summary>
+    public async Task<string?> GetOrAddStoredChannelAsync(
+        string profileId, MappedChannelPanelItem item, CancellationToken cancellationToken)
+    {
+        if (item.ChannelId is not null)
+            return item.ChannelId;
+        if (refreshTrigger.IsRefreshing)
+            return null;
+
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+
+        var placement = item.CustomGroupId is null
+            ? PublishedChannelIdentity.LineupPlacement
+            : PublishedChannelIdentity.CustomGroupPlacement(item.CustomGroupId);
+        var existing = await db.CanonicalChannels
+            .Where(x => x.ProfileId == profileId && x.OriginProviderChannelId == item.ProviderChannelId && x.PlacementKey == placement)
+            .Select(x => x.ChannelId)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (existing is not null)
+            return existing;
+
+        var now = DateTime.UtcNow;
+        var channel = new CanonicalChannel
+        {
+            ChannelId = Guid.NewGuid().ToString(),
+            ProfileId = profileId,
+            OriginProviderChannelId = item.ProviderChannelId,
+            PlacementKey = placement,
+            DisplayName = item.DisplayName,
+            ChannelNumber = item.ChannelNumber,
+            Enabled = true,
+            EventPolicy = string.Empty,
+            CreatedUtc = now,
+            UpdatedUtc = now,
+        };
+        db.CanonicalChannels.Add(channel);
+        await db.SaveChangesAsync(cancellationToken);
+        return channel.ChannelId;
     }
 
     public async Task<ChannelSelectionsDto?> GetChannelSelectionsAsync(
@@ -471,50 +519,81 @@ public sealed class ChannelMappingPageService(
         var filters = await db.ProfileGroupFilters
             .AsNoTracking()
             .Where(x => x.ProfileId == profileId && x.Decision == LineupReviewSemantics.GroupDecisionInclude)
-            .Select(x => new { x.ProfileGroupFilterId, x.OutputName, x.ProviderGroup.RawName })
+            .Select(x => new { x.ProfileGroupFilterId, x.OutputName, x.ProviderGroup.RawName, x.ProviderGroup.ProviderId })
             .ToListAsync(cancellationToken);
 
-        var customGroups = await db.ProfileCustomGroups
-            .AsNoTracking()
-            .Where(x => x.ProfileId == profileId && x.Decision == LineupReviewSemantics.GroupDecisionInclude)
-            .Select(x => new { x.CustomGroupId, x.Name })
-            .ToListAsync(cancellationToken);
-
-        // Keyed by the group name channels are published under.
-        var groups = new Dictionary<string, (string FilterId, string? OutputName, string? CustomGroupId)>(StringComparer.Ordinal);
+        // Providers may publish under the same group name, so each is looked up under its own.
+        var groups = new Dictionary<(string ProviderId, string Name), (string FilterId, string? OutputName)>();
         foreach (var filter in filters)
-            groups.TryAdd(filter.OutputName ?? filter.RawName, (filter.ProfileGroupFilterId, filter.OutputName, null));
-        foreach (var custom in customGroups)
-            groups.TryAdd(custom.Name, (string.Empty, null, custom.CustomGroupId));
+            groups.TryAdd((filter.ProviderId, filter.OutputName ?? filter.RawName), (filter.ProfileGroupFilterId, filter.OutputName));
 
-        var providerIds = await db.ProfileProviders
+        var links = await db.ProfileProviders
             .AsNoTracking()
+            .Include(x => x.Provider)
             .Where(x => x.ProfileId == profileId && x.Enabled && x.Provider.Enabled)
-            .OrderBy(x => x.Priority)
-            .Select(x => x.ProviderId)
             .ToListAsync(cancellationToken);
+
+        if (links.Count == 0)
+            return [];
+
+        // Live only: the panel never lists movies or series.
+        var inputs = await SnapshotBuilder.LoadLiveBuildInputsAsync(
+            db,
+            profileId,
+            SnapshotBuilder.InLineupOrder(links)
+                .Select(x => new SnapshotBuilder.LineupProvider(x.ProviderId, IncludeVod: false, IncludeSeries: false, []))
+                .ToList(),
+            cancellationToken);
+
+        // A channel listed twice under one group name is published, and stored, once.
+        var stored = (await db.CanonicalChannels
+                .AsNoTracking()
+                .Where(x => x.ProfileId == profileId && x.OriginProviderChannelId != null)
+                .Select(x => new { x.ChannelId, Origin = x.OriginProviderChannelId!, x.GroupName, x.PlacementKey })
+                .ToListAsync(cancellationToken))
+            .ToLookup(x => x.Origin, StringComparer.Ordinal);
+
+        var sourceRows = await db.ChannelSources
+            .AsNoTracking()
+            .Where(x => x.Channel.ProfileId == profileId)
+            .OrderBy(x => x.Priority)
+            .Select(x => new { x.ChannelId, x.ProviderChannelId })
+            .ToListAsync(cancellationToken);
+        var sourceIds = sourceRows.Select(x => x.ProviderChannelId).Distinct().ToList();
+        var sourceById = await ChannelSourceService
+            .Describe(db, profileId, db.ProviderChannels.Where(x => sourceIds.Contains(x.ProviderChannelId)))
+            .ToDictionaryAsync(x => x.ProviderChannelId, cancellationToken);
+        var sources = sourceRows
+            .Where(x => sourceById.ContainsKey(x.ProviderChannelId))
+            .ToLookup(x => x.ChannelId, x => sourceById[x.ProviderChannelId]);
 
         var items = new List<MappedChannelPanelItem>();
-        foreach (var providerId in providerIds)
+        foreach (var entry in SnapshotBuilder.BuildLineup(inputs, profileId))
         {
-            var inputs = await SnapshotBuilder.LoadLiveBuildInputsAsync(db, providerId, profileId, cancellationToken);
-            var lineup = SnapshotBuilder.BuildChannelIndex(
-                inputs.Channels, profileId, inputs.IncludedGroups, inputs.Overrides,
-                includeVod: false, includeSeries: false, providerId);
-
-            foreach (var entry in lineup)
+            var customGroupId = PublishedChannelIdentity.CustomGroupIdOf(entry.PlacementKey);
+            (string FilterId, string? OutputName) group = default;
+            if (customGroupId is null
+                && !groups.TryGetValue((entry.ProviderId ?? string.Empty, entry.GroupTitle ?? string.Empty), out group))
             {
-                var group = groups.GetValueOrDefault(entry.GroupTitle ?? string.Empty);
-                items.Add(new MappedChannelPanelItem
-                {
-                    ChannelNumber = entry.TvgChno,
-                    DisplayName = entry.DisplayName,
-                    IsLive = published.Contains(new PublishedLiveChannel(entry.TvgChno, entry.DisplayName, entry.GroupTitle)),
-                    FilterId = group.FilterId ?? string.Empty,
-                    OutputName = group.OutputName,
-                    CustomGroupId = group.CustomGroupId,
-                });
+                // A channel playing from a backup keeps the group of the provider it came from.
+                group = groups.FirstOrDefault(x => x.Key.Name == entry.GroupTitle).Value;
             }
+
+            var channel = stored[entry.ProviderChannelId].FirstOrDefault(x => x.PlacementKey == entry.PlacementKey)
+                ?? stored[entry.ProviderChannelId].FirstOrDefault(x => x.GroupName == entry.GroupTitle);
+
+            items.Add(new MappedChannelPanelItem
+            {
+                ChannelId = channel?.ChannelId,
+                ProviderChannelId = entry.ProviderChannelId,
+                Sources = channel is null ? [] : sources[channel.ChannelId].ToList(),
+                ChannelNumber = entry.TvgChno,
+                DisplayName = entry.DisplayName,
+                IsLive = published.Contains(new PublishedLiveChannel(entry.TvgChno, entry.DisplayName, entry.GroupTitle)),
+                FilterId = group.FilterId ?? string.Empty,
+                OutputName = group.OutputName,
+                CustomGroupId = customGroupId,
+            });
         }
 
         return items.OrderBy(x => x.ChannelNumber ?? int.MaxValue).ThenBy(x => x.DisplayName, StringComparer.Ordinal).ToList();

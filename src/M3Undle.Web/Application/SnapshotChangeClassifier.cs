@@ -10,9 +10,9 @@ namespace M3Undle.Web.Application;
 /// ChangeClass string indicating what kind of change occurred.
 ///
 /// Change classes (in ascending severity):
-///   none       — same channels, same numbering, same guide content
-///   guide_only — same channels and numbering, guide content changed
-///   lineup     — channels added/removed (≤ 20 % churn)
+///   none       — same published entries and guide content
+///   guide_only — same published entries, guide content changed
+///   lineup     — channels added/removed (≤ 20 % churn), or their details changed
 ///   breaking   — > 20 % channel identity churn; clients may need to rescan
 ///   null       — no previous snapshot to compare against (first-ever run)
 /// </summary>
@@ -52,9 +52,8 @@ public static class SnapshotChangeClassifier
 
         if (added == 0 && removed == 0)
         {
-            // Same stream identities. A numbering change still needs to publish a new lineup.
-            var numberingChanged = await ChannelNumbersChangedAsync(prev.ChannelIndexPath, newIdxPath, ct);
-            if (numberingChanged)
+            // Stored keys outlive changes to names, numbers and URLs, which still need publishing.
+            if (await PublishedEntriesChangedAsync(prev.ChannelIndexPath, newIdxPath, ct))
                 return ChangeClasses.Lineup;
 
             // Same lineup metadata — check guide.
@@ -136,7 +135,7 @@ public static class SnapshotChangeClassifier
         return !prevHash.AsSpan().SequenceEqual(newHash);
     }
 
-    private static async Task<bool> ChannelNumbersChangedAsync(
+    private static async Task<bool> PublishedEntriesChangedAsync(
         string prevChannelIndexPath,
         string newChannelIndexPath,
         CancellationToken ct)
@@ -144,31 +143,28 @@ public static class SnapshotChangeClassifier
         if (!File.Exists(prevChannelIndexPath) || !File.Exists(newChannelIndexPath))
             return false;
 
-        var prevNumbers = await ReadChannelNumbersAsync(prevChannelIndexPath, ct);
-        var newNumbers = await ReadChannelNumbersAsync(newChannelIndexPath, ct);
+        var (previous, previousCount) = await ReadPublishedEntriesAsync(prevChannelIndexPath, ct);
+        var (current, currentCount) = await ReadPublishedEntriesAsync(newChannelIndexPath, ct);
 
-        if (prevNumbers.Count != newNumbers.Count)
-            return true;
-
-        foreach (var (streamKey, prevNumber) in prevNumbers)
-        {
-            if (!newNumbers.TryGetValue(streamKey, out var newNumber) || prevNumber != newNumber)
-                return true;
-        }
-
-        return false;
+        return previousCount != currentCount || !previous.SetEquals(current);
     }
 
-    private static async Task<Dictionary<string, int?>> ReadChannelNumbersAsync(
+    // Only what a client or playback can see. Internal fields added to the index must not count,
+    // or the first build after an upgrade would report a change.
+    private static async Task<(HashSet<ChannelIndexEntry> Entries, int Count)> ReadPublishedEntriesAsync(
         string channelIndexPath,
         CancellationToken ct)
     {
-        var channelNumbers = new Dictionary<string, int?>(StringComparer.Ordinal);
+        var entries = new HashSet<ChannelIndexEntry>();
+        var count = 0;
 
         await foreach (var entry in ChannelIndexStore.StreamAllAsync(channelIndexPath, ct))
-            channelNumbers[entry.StreamKey] = entry.TvgChno;
+        {
+            entries.Add(entry with { ProviderChannelId = string.Empty, ProviderId = null, ChannelId = null, PlacementKey = null });
+            count++;
+        }
 
-        return channelNumbers;
+        return (entries, count);
     }
 
     private static async Task<byte[]> HashFileAsync(string path, CancellationToken ct)

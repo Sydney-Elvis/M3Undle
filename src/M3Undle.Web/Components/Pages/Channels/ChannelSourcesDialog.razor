@@ -1,0 +1,170 @@
+@using M3Undle.Web.Application
+@using M3Undle.Web.Contracts
+
+@inject ChannelSourceService Sources
+
+<MudDialog Style="min-width:620px">
+    <DialogContent>
+        <MudStack Spacing="3">
+            <MudText Typo="Typo.body2" Color="Color.Secondary">
+                Sources are tried from the top when someone starts watching. If one does not start, the next one plays
+                on the same channel. The channel's number, guide and stream URL stay the same.
+            </MudText>
+
+            @if (!string.IsNullOrWhiteSpace(_error))
+            {
+                <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true">@_error</MudAlert>
+            }
+
+            @if (_loading)
+            {
+                <MudProgressLinear Indeterminate="true" />
+            }
+            else
+            {
+                <MudSimpleTable Dense="true" Hover="true" Outlined="true" Elevation="0">
+                    <tbody>
+                        @for (var i = 0; i < _sources.Count; i++)
+                        {
+                            var index = i;
+                            var source = _sources[i];
+                            <tr @key="source.ProviderChannelId">
+                                <td>@ChannelSourceDto.RankName(index)</td>
+                                <td>
+                                    <MudText Typo="Typo.body2">@source.DisplayName</MudText>
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary">@source.ProviderName · @(source.GroupName ?? "No group")</MudText>
+                                </td>
+                                <td>
+                                    @if (!source.Available)
+                                    {
+                                        <MudTooltip Text="Skipped for now: its provider is disabled or not linked to this profile, or no longer lists this channel." Arrow="true">
+                                            <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined">Unavailable</MudChip>
+                                        </MudTooltip>
+                                    }
+                                </td>
+                                <td style="text-align:right; white-space:nowrap;">
+                                    <MudTooltip Text="Try earlier" Arrow="true">
+                                        <MudIconButton Icon="@Icons.Material.Filled.ArrowUpward" Size="Size.Small" aria-label="Try earlier"
+                                                       Disabled="@(index == 0)" OnClick="@(() => Move(index, -1))" />
+                                    </MudTooltip>
+                                    <MudTooltip Text="Try later" Arrow="true">
+                                        <MudIconButton Icon="@Icons.Material.Filled.ArrowDownward" Size="Size.Small" aria-label="Try later"
+                                                       Disabled="@(index == _sources.Count - 1)" OnClick="@(() => Move(index, 1))" />
+                                    </MudTooltip>
+                                    <MudTooltip Text="Remove source" Arrow="true">
+                                        <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" Color="Color.Error" aria-label="Remove source"
+                                                       Disabled="@(_sources.Count == 1)" OnClick="@(() => _sources.RemoveAt(index))" />
+                                    </MudTooltip>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+
+                <MudTextField T="string" Label="Find a backup channel" Value="_search" ValueChanged="SearchAsync"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Clearable="true"
+                              Immediate="true" DebounceInterval="300"
+                              Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
+                              Disabled="@(_sources.Count >= ChannelSourceService.MaxSources)"
+                              HelperText="Searches the live channels of every provider linked to this profile, except groups you exclude." />
+
+                @if (_search.Trim().Length >= 2)
+                {
+                    var choices = _matches.Where(m => _sources.All(s => s.ProviderChannelId != m.ProviderChannelId)).ToList();
+                    if (choices.Count == 0)
+                    {
+                        <MudText Typo="Typo.body2" Color="Color.Secondary">No other channels match.</MudText>
+                    }
+                    else
+                    {
+                        <div style="max-height:240px; overflow-y:auto;">
+                            <MudSimpleTable Dense="true" Hover="true" Elevation="0">
+                                <tbody>
+                                    @foreach (var match in choices)
+                                    {
+                                        <tr @key="match.ProviderChannelId">
+                                            <td>
+                                                <MudText Typo="Typo.body2">@match.DisplayName</MudText>
+                                                <MudText Typo="Typo.caption" Color="Color.Secondary">@match.ProviderName · @(match.GroupName ?? "No group")</MudText>
+                                            </td>
+                                            <td style="text-align:right;">
+                                                <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Primary"
+                                                           Disabled="@(_sources.Count >= ChannelSourceService.MaxSources)"
+                                                           OnClick="@(() => _sources.Add(match))">Add backup</MudButton>
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </MudSimpleTable>
+                        </div>
+                    }
+                }
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="@(() => MudDialog.Cancel())" Disabled="_saving">Cancel</MudButton>
+        <MudSpacer />
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_loading || _saving || _sources.Count == 0)" OnClick="SaveAsync">
+            @(_saving ? "Saving..." : "Save")
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter, EditorRequired] public string ProfileId { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public string ChannelId { get; set; } = string.Empty;
+
+    private List<ChannelSourceDto> _sources = [];
+    private List<ChannelSourceDto> _matches = [];
+    private string _search = string.Empty;
+    private string? _error;
+    private bool _loading = true;
+    private bool _saving;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            if (await Sources.GetAsync(ProfileId, ChannelId, CancellationToken.None) is { } current)
+                _sources = current.Sources;
+            else
+                _error = "This channel is no longer published.";
+        }
+        catch (Exception ex) { _error = $"Failed to load sources: {ex.Message}"; }
+        finally { _loading = false; }
+    }
+
+    private void Move(int index, int offset)
+        => (_sources[index], _sources[index + offset]) = (_sources[index + offset], _sources[index]);
+
+    private async Task SearchAsync(string? value)
+    {
+        _search = value ?? string.Empty;
+        try
+        {
+            var matches = await Sources.SearchCandidatesAsync(ProfileId, _search, CancellationToken.None);
+            // A slower search for earlier text must not replace the latest results.
+            if (_search == (value ?? string.Empty))
+                _matches = matches;
+        }
+        catch (Exception ex) { _error = $"Search failed: {ex.Message}"; }
+    }
+
+    private async Task SaveAsync()
+    {
+        _error = null;
+        _saving = true;
+        try
+        {
+            var (found, error) = await Sources.SetAsync(
+                ProfileId, ChannelId, _sources.Select(x => x.ProviderChannelId).ToList(), CancellationToken.None);
+            _error = found ? error : "This channel is no longer published.";
+            if (_error is null)
+                MudDialog.Close(DialogResult.Ok(_sources));
+        }
+        catch (Exception ex) { _error = $"Failed to save sources: {ex.Message}"; }
+        finally { _saving = false; }
+    }
+}

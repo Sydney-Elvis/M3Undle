@@ -13,7 +13,8 @@ public sealed record RenderedLineupChannel(
     string? GroupTitle,
     int? TvgChno,
     string StreamUrl,
-    string ContentType);
+    string ContentType,
+    string? UrlName = null);
 
 public sealed record RenderedLineup(
     string SnapshotId,
@@ -67,7 +68,8 @@ public sealed class ActiveSnapshotLineupRenderer(ApplicationDbContext db) : ILin
                 GroupTitle: entry.GroupTitle,
                 TvgChno: entry.TvgChno,
                 StreamUrl: entry.StreamUrl,
-                ContentType: contentType));
+                ContentType: contentType,
+                UrlName: entry.UrlName));
         }
 
         return new RenderedLineup(

@@ -5,6 +5,7 @@ using M3Undle.Web.Streaming.Configuration;
 using M3Undle.Web.Streaming.Models;
 using M3Undle.Web.Observability;
 using M3Undle.Web.Streaming.Observability;
+using M3Undle.Web.Streaming.Subscribers;
 using M3Undle.Web.Streaming.Upstream;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
@@ -14,6 +15,7 @@ namespace M3Undle.Web.Streaming.Sessions;
 public sealed class ChannelSessionManager : IHostedService, IDisposable
 {
     private readonly BufferOptions _bufferOptions;
+    private readonly SourceFailoverOptions _failoverOptions;
     private readonly StreamProxyOptions _proxyOptions;
     private readonly ReconnectOptions _reconnectOptions;
     private readonly UpstreamStreamConnector _upstreamConnector;
@@ -33,9 +35,12 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
     private readonly ConcurrentDictionary<ChannelSessionKey, HlsAdmissionSlot> _hlsSlots = new();
     private readonly ConcurrentDictionary<string, RelayAdmissionSlot> _relaySlots = new(StringComparer.Ordinal);
     private readonly Dictionary<ChannelSessionKey, Task> _pendingIdlePreemptions = [];
+    // The session each published channel with backups is playing from. Guarded by _admissionGate.
+    private readonly Dictionary<string, ChannelStreamSession> _playingSources = new(StringComparer.Ordinal);
     private CancellationTokenSource? _hlsSweepCts;
     private Task? _hlsSweepTask;
     private const int DefaultAdmissionRetryAfterSeconds = 30;
+    private static readonly TimeSpan JoinedSessionWaitMargin = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan DefaultHlsSlotTtl = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan DefaultHlsSlotSweepInterval = TimeSpan.FromSeconds(15);
 
@@ -53,8 +58,10 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
         IEventService eventService,
         ILoggerFactory loggerFactory,
         TimeProvider timeProvider,
-        M3UndleMetrics? metrics = null)
+        M3UndleMetrics? metrics = null,
+        IOptions<SourceFailoverOptions>? failoverOptions = null)
     {
+        _failoverOptions = failoverOptions?.Value ?? new SourceFailoverOptions();
         _bufferOptions = bufferOptions.Value;
         _proxyOptions = proxyOptions.Value;
         _reconnectOptions = reconnectOptions.Value;
@@ -245,6 +252,163 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
             await preemptionTask.WaitAsync(ct);
         }
     }
+
+    // Attaches a viewer to the first source that starts. Without candidates this is the plain
+    // single-source path, with its reconnect loop.
+    public async Task<SourceAttachment> AttachAsync(
+        StreamSourceDescriptor source,
+        IReadOnlyList<StreamSourceDescriptor>? candidates,
+        HttpContext context,
+        CancellationToken ct)
+    {
+        if (candidates is null)
+        {
+            var only = await GetOrCreateAsync(source, ct);
+            return new SourceAttachment(only, await only.AttachSubscriberAsync(context, ct), source);
+        }
+
+        return await StartFirstSourceAsync(
+            candidates,
+            async (session, candidate, waitCt) => new SourceAttachment(session, await session.AttachSubscriberAsync(context, waitCt), candidate),
+            ct);
+    }
+
+    // Starts the first source that plays, for generated HLS to read from. Dispose the result once
+    // the HLS session holds the stream open itself.
+    public Task<HlsSource> StartForGeneratedHlsAsync(IReadOnlyList<StreamSourceDescriptor> candidates, CancellationToken ct)
+        => StartFirstSourceAsync(
+            candidates,
+            async (session, candidate, waitCt) => new HlsSource(session, candidate, await session.StartAndRetainAsync(waitCt)),
+            ct);
+
+    private async Task<T> StartFirstSourceAsync<T>(
+        IReadOnlyList<StreamSourceDescriptor> candidates,
+        Func<ChannelStreamSession, StreamSourceDescriptor, CancellationToken, Task<T>> start,
+        CancellationToken ct)
+    {
+        var started = _timeProvider.GetTimestamp();
+        var ordered = PlayingSourceFirst(candidates);
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var remaining = _failoverOptions.TotalTimeout - _timeProvider.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero)
+                break;
+
+            // The last source may use whatever is left of the total.
+            var budget = i == ordered.Count - 1 || remaining < _failoverOptions.AttemptTimeout
+                ? remaining
+                : _failoverOptions.AttemptTimeout;
+            var candidate = ordered[i] with { StartupBudget = budget };
+
+            using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            // The attempt ends itself at its budget, releasing the upstream and recording the
+            // cooldown. This only stops waiting on a joined session that has no budget.
+            waitCts.CancelAfter(remaining + JoinedSessionWaitMargin);
+            try
+            {
+                var session = await GetOrCreateAsync(candidate, ct);
+                var result = await start(session, candidate, waitCts.Token);
+                RecordPlayingSource(session, candidate, isBackup: candidate.SessionKey != candidates[0].SessionKey);
+                return result;
+            }
+            catch (Exception ex) when (CanTryNextSource(ex, ct))
+            {
+                RecordSkippedSource(candidate, ex);
+            }
+        }
+
+        ct.ThrowIfCancellationRequested();
+
+        var retryAfter = candidates
+            .Select(x => _strikeStore.IsCoolingDown(x.SessionKey, out var left) ? left : (TimeSpan?)null)
+            .Min() ?? TimeSpan.FromSeconds(DefaultAdmissionRetryAfterSeconds);
+
+        throw new StreamAdmissionException(
+            "No source for this channel could be started.",
+            StreamAdmissionFailureKind.Cooldown,
+            StatusCodes.Status503ServiceUnavailable,
+            retryAfterSeconds: Math.Max(1, (int)Math.Ceiling(Math.Min(DefaultAdmissionRetryAfterSeconds, retryAfter.TotalSeconds))));
+    }
+
+    // Someone already watching this channel decides its source: a new viewer joins them rather than
+    // opening a second connection to a source that ranks higher.
+    private IReadOnlyList<StreamSourceDescriptor> PlayingSourceFirst(IReadOnlyList<StreamSourceDescriptor> candidates)
+    {
+        if (candidates[0].PublishedChannelKey is not { } channel)
+            return candidates;
+
+        lock (_admissionGate)
+        {
+            if (!_playingSources.TryGetValue(channel, out var session) || !session.IsAcceptingSubscribers)
+                return candidates;
+
+            var playing = candidates.FirstOrDefault(x => x.SessionKey == session.Key);
+            return playing is null ? candidates : [playing, .. candidates.Where(x => x != playing)];
+        }
+    }
+
+    private void RecordPlayingSource(ChannelStreamSession session, StreamSourceDescriptor source, bool isBackup)
+    {
+        if (source.PublishedChannelKey is not { } channel)
+            return;
+
+        lock (_admissionGate)
+        {
+            // A session that has already closed is not tracked, or it would never be removed.
+            if (!_sessions.TryGetValue(session.Key, out var current) || !ReferenceEquals(current, session))
+                return;
+            if (_playingSources.TryGetValue(channel, out var previous) && ReferenceEquals(previous, session))
+                return;
+
+            _playingSources[channel] = session;
+        }
+
+        if (!isBackup)
+            return;
+
+        _logger.LogInformation(
+            "'{DisplayName}' is playing from backup provider {ProviderId}.", source.DisplayName, source.ProviderId);
+        RecordSourceDiagnostic(StreamDiagnosticEventKind.BackupSourceSelected, source, "Playing from a backup source.");
+    }
+
+    private void RecordSkippedSource(StreamSourceDescriptor source, Exception ex)
+    {
+        var reason = ex switch
+        {
+            StreamAdmissionException { FailureKind: StreamAdmissionFailureKind.ProviderLimit } => "its provider is at its stream limit",
+            StreamAdmissionException => "it is cooling down after an earlier failure",
+            UpstreamConnectException { StatusCode: { } status } connect => $"{connect.FailureKind} (HTTP {status})",
+            UpstreamConnectException connect => connect.FailureKind.ToString(),
+            _ => "it did not start in time",
+        };
+
+        _logger.LogWarning(
+            "Skipped a source for '{DisplayName}' ({ProviderId}): {Reason}.", source.DisplayName, source.ProviderId, reason);
+        RecordSourceDiagnostic(StreamDiagnosticEventKind.SourceSkipped, source, $"Source skipped: {reason}.", ex as UpstreamConnectException);
+    }
+
+    private void RecordSourceDiagnostic(
+        StreamDiagnosticEventKind kind, StreamSourceDescriptor source, string message, UpstreamConnectException? failure = null)
+        => _diagnosticsStore.Record(new StreamDiagnosticEvent(
+            EventId: Guid.NewGuid().ToString("N"),
+            TimestampUtc: _timeProvider.GetUtcNow(),
+            Kind: kind,
+            ProviderId: source.ProviderId,
+            ProviderChannelId: source.ProviderChannelId,
+            DisplayName: source.DisplayName,
+            HttpStatusCode: failure?.StatusCode,
+            UpstreamFailureKind: failure?.FailureKind,
+            Message: message));
+
+    private static bool CanTryNextSource(Exception ex, CancellationToken ct)
+        => !ct.IsCancellationRequested
+           && ex switch
+           {
+               // The server-wide limit applies to every source alike.
+               StreamAdmissionException admission => admission.FailureKind != StreamAdmissionFailureKind.MaxConcurrentSessions,
+               UpstreamConnectException or TimeoutException or OperationCanceledException => true,
+               _ => false,
+           };
 
     public void CheckAdmission(StreamSourceDescriptor source)
     {
@@ -508,6 +672,9 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
         {
             if (_sessions.TryGetValue(key, out var current) && ReferenceEquals(current, session))
                 _sessions.TryRemove(key, out _);
+
+            foreach (var channel in _playingSources.Where(x => ReferenceEquals(x.Value, session)).Select(x => x.Key).ToList())
+                _playingSources.Remove(channel);
         }
 
         return Task.CompletedTask;
@@ -526,6 +693,7 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
             _sessions.Clear();
             _hlsSlots.Clear();
             _relaySlots.Clear();
+            _playingSources.Clear();
         }
 
         if (sessions.Length > 0)
@@ -965,4 +1133,17 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
                 manager.ReleaseRelaySlot(SlotId);
         }
     }
+}
+
+public sealed record SourceAttachment(
+    ChannelStreamSession Session,
+    SubscriberConnection Subscriber,
+    StreamSourceDescriptor Source);
+
+public sealed record HlsSource(
+    ChannelStreamSession Session,
+    StreamSourceDescriptor Source,
+    IDisposable Retention) : IDisposable
+{
+    public void Dispose() => Retention.Dispose();
 }
