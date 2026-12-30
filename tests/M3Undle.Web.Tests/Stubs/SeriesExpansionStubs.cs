@@ -51,6 +51,7 @@ public sealed class RecordingSeriesExpansionQueue : IXtreamSeriesExpansionQueue
 public sealed class RecordingRefreshTrigger : IRefreshTrigger
 {
     public int RefreshCount { get; private set; }
+    public int BuildCount { get; private set; }
     public bool IsRefreshing => false;
     public DateTime? RefreshStartedAt => null;
     public string? CurrentActivity => null;
@@ -59,6 +60,10 @@ public sealed class RecordingRefreshTrigger : IRefreshTrigger
         RefreshCount++;
         return true;
     }
-    public bool TriggerBuildOnly() => true;
+    public bool TriggerBuildOnly()
+    {
+        BuildCount++;
+        return true;
+    }
     public void CancelRefresh() { }
 }

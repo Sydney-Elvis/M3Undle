@@ -565,13 +565,18 @@ public sealed class SnapshotBuilder(
                 .Where(x => x.ProviderId == provider.ProviderId && seriesIds.Contains(x.SeriesId))
                 .ToDictionaryAsync(x => x.SeriesId, x => x.EpisodesJson, cancellationToken);
 
+            var changedCounts = new List<(string CatalogItemId, int EpisodeCount)>();
             foreach (var (item, seriesId) in xtreamSeriesItems)
             {
                 if (!episodesBySeriesId.TryGetValue(seriesId!.Value, out var episodesJson) || string.IsNullOrEmpty(episodesJson))
                     continue;
 
                 var groupTitle = item.ProviderGroup.RawName;
-                foreach (var ep in XtreamEpisodeParser.Parse(item.Title, episodesJson))
+                var parsed = XtreamEpisodeParser.Parse(item.Title, episodesJson);
+                if (parsed.Count != item.EpisodeCount)
+                    changedCounts.Add((item.CatalogItemId, parsed.Count));
+
+                foreach (var ep in parsed)
                 {
                     var streamUrl = $"{baseUrl}/series/{Uri.EscapeDataString(username)}/{Uri.EscapeDataString(password)}/{ep.EpisodeId}.{ep.Extension}";
                     result.Add(new ParsedProviderChannel
@@ -584,6 +589,8 @@ public sealed class SnapshotBuilder(
                     });
                 }
             }
+
+            await UpdateEpisodeCountsAsync(changedCounts, cancellationToken);
         }
 
         // M3U-native series: no provider id, so nothing to rebuild a URL from — each episode's
@@ -624,6 +631,32 @@ public sealed class SnapshotBuilder(
         }
 
         return result;
+    }
+
+    // Episodes expanded in the background arrive after the refresh that counted them.
+    private async Task UpdateEpisodeCountsAsync(
+        List<(string CatalogItemId, int EpisodeCount)> counts, CancellationToken cancellationToken)
+    {
+        if (counts.Count == 0)
+            return;
+
+        var connection = (SqliteConnection)db.Database.GetDbConnection();
+        if (connection.State != System.Data.ConnectionState.Open)
+            await connection.OpenAsync(cancellationToken);
+
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var update = connection.CreateCommand();
+        update.Transaction = (SqliteTransaction)transaction;
+        update.CommandText = "UPDATE catalog_items SET episode_count = $count WHERE catalog_item_id = $id";
+        update.Parameters.Add("$count", SqliteType.Integer);
+        update.Parameters.Add("$id", SqliteType.Text);
+        foreach (var (id, count) in counts)
+        {
+            update.Parameters["$count"].Value = count;
+            update.Parameters["$id"].Value = id;
+            await update.ExecuteNonQueryAsync(cancellationToken);
+        }
+        await transaction.CommitAsync(cancellationToken);
     }
 
     // CatalogItem.ProviderItemKey is "id:{n}" for provider-native items (Xtream stream/series
@@ -748,31 +781,10 @@ public sealed class SnapshotBuilder(
         var contributing = providers.Select(x => x.ProviderId).ToHashSet(StringComparer.Ordinal);
 
         var selections = new List<ProviderSelection>(providers.Count);
-        var liveChannelIds = new HashSet<string>(StringComparer.Ordinal);
         var anythingIncluded = false;
 
         foreach (var provider in providers)
         {
-            // Load live channels from DB (VOD/series are not persisted — sourced from the catalog)
-            var dbChannels = await db.ProviderChannels
-                .AsNoTracking()
-                .Where(x => x.ProviderId == provider.ProviderId && x.Active && x.ContentType == "live")
-                .ToListAsync(cancellationToken);
-            liveChannelIds.UnionWith(dbChannels.Select(x => x.ProviderChannelId));
-
-            var channels = dbChannels.Select(ch => ToBuildData(ch, ch.GroupTitle)).ToList();
-
-            if (provider.IncludeVod || provider.IncludeSeries)
-            {
-                foreach (var ch in provider.CatalogChannels)
-                {
-                    if (string.IsNullOrWhiteSpace(ch.StreamUrl)) continue;
-                    var contentType = LiveClassifier.ClassifyContent(ch.StreamUrl);
-                    if ((contentType == "vod" && provider.IncludeVod) || (contentType == "series" && provider.IncludeSeries))
-                        channels.Add(new ChannelBuildData(string.Empty, ch.ProviderChannelKey, ch.DisplayName, ch.StreamUrl, contentType, ch.GroupTitle, ch.TvgId, ch.TvgName, ch.LogoUrl));
-                }
-            }
-
             var groupFilters = await db.ProfileGroupFilters
                 .AsNoTracking()
                 .Include(x => x.ProviderGroup)
@@ -815,6 +827,36 @@ public sealed class SnapshotBuilder(
                 .Select(g => g.ProfileGroupFilterId)
                 .ToList();
 
+            // Live channels come from the DB; VOD/series are not persisted there but sourced from the catalog.
+            // A manual group only contributes the channels stored for it, matched by URL like the overrides
+            // below. Reading the rest of a large provider would cost more than the build itself.
+            var autoGroupNames = includedGroups
+                .Where(x => x.Value.GroupMode != LineupReviewSemantics.GroupModeManualReview)
+                .Select(x => x.Key)
+                .ToList();
+            var dbChannels = await db.ProviderChannels
+                .AsNoTracking()
+                .Where(x => x.ProviderId == provider.ProviderId && x.Active && x.ContentType == "live"
+                            && (autoGroupNames.Contains(x.GroupTitle!)
+                                || db.ProfileGroupChannelFilters
+                                    .Where(f => f.ProfileGroupFilter.ProfileId == profileId)
+                                    .Select(f => f.ProviderChannel.StreamUrl)
+                                    .Contains(x.StreamUrl)))
+                .ToListAsync(cancellationToken);
+
+            var channels = dbChannels.Select(ch => ToBuildData(ch, ch.GroupTitle)).ToList();
+
+            if (provider.IncludeVod || provider.IncludeSeries)
+            {
+                foreach (var ch in provider.CatalogChannels)
+                {
+                    if (string.IsNullOrWhiteSpace(ch.StreamUrl)) continue;
+                    var contentType = LiveClassifier.ClassifyContent(ch.StreamUrl);
+                    if ((contentType == "vod" && provider.IncludeVod) || (contentType == "series" && provider.IncludeSeries))
+                        channels.Add(new ChannelBuildData(string.Empty, ch.ProviderChannelKey, ch.DisplayName, ch.StreamUrl, contentType, ch.GroupTitle, ch.TvgId, ch.TvgName, ch.LogoUrl));
+                }
+            }
+
             Dictionary<string, Dictionary<string, ChannelOverride>> channelOverridesByFilterId = [];
             if (includedFilterIds.Count > 0)
             {
@@ -842,6 +884,8 @@ public sealed class SnapshotBuilder(
                                 StringComparer.Ordinal));
             }
 
+            var includedNames = includedGroups.Keys.ToList();
+
             // Custom groups are numbered with the first provider, whichever provider a member is from.
             if (selections.Count == 0)
                 AddCustomGroups(customGroups, contributing, channels, includedGroups, channelOverridesByFilterId);
@@ -851,10 +895,13 @@ public sealed class SnapshotBuilder(
                 provider.ProviderId,
                 includedGroups,
                 SelectChannels(channels, includedGroups, channelOverridesByFilterId, provider.IncludeVod, provider.IncludeSeries),
-                channels.Any(c => c.ContentType != "live" || (c.GroupTitle is not null && includedGroups.ContainsKey(c.GroupTitle)))));
+                channels.Any(c => c.ContentType != "live" || (c.GroupTitle is not null && includedGroups.ContainsKey(c.GroupTitle)))
+                    || await db.ProviderChannels.AnyAsync(
+                        x => x.ProviderId == provider.ProviderId && x.Active && x.ContentType == "live" && includedNames.Contains(x.GroupTitle!),
+                        cancellationToken)));
         }
 
-        var held = await LoadHeldChannelsAsync(db, profileId, contributing, liveChannelIds, cancellationToken);
+        var held = await LoadHeldChannelsAsync(db, profileId, contributing, cancellationToken);
 
         return new LiveBuildInputs(selections, held, anythingIncluded);
     }
@@ -921,7 +968,7 @@ public sealed class SnapshotBuilder(
         await XtreamIdReservations.UpdateAsync(
             db, profileId, channelIndex, prevSnapshot?.ChannelIndexPath, cancellationToken);
 
-        var xmltvContent = await CompileProfileGuideAsync(profileId, inputs, held, cancellationToken);
+        var xmltvContent = await CompileProfileGuideAsync(profileId, inputs, held, channelIndex, cancellationToken);
 
         // Write snapshot files
         var snapshotId = Guid.NewGuid().ToString();
@@ -1115,7 +1162,6 @@ public sealed class SnapshotBuilder(
         ApplicationDbContext db,
         string profileId,
         IReadOnlySet<string> contributing,
-        IReadOnlySet<string> liveChannelIds,
         CancellationToken cancellationToken)
     {
         var rows = await db.CanonicalChannels
@@ -1125,8 +1171,15 @@ public sealed class SnapshotBuilder(
             .Where(x => x.ProfileId == profileId && x.Enabled && x.OriginProviderChannelId != null && x.ChannelSources.Any())
             .ToListAsync(cancellationToken);
 
-        // A group this profile excluded stays excluded, backup or not.
         var originIds = rows.Select(x => x.OriginProviderChannelId!).ToList();
+        var providerIds = contributing.ToList();
+        var liveChannelIds = (await db.ProviderChannels
+            .AsNoTracking()
+            .Where(x => originIds.Contains(x.ProviderChannelId) && x.Active && x.ContentType == "live" && providerIds.Contains(x.ProviderId))
+            .Select(x => x.ProviderChannelId)
+            .ToListAsync(cancellationToken)).ToHashSet(StringComparer.Ordinal);
+
+        // A group this profile excluded stays excluded, backup or not.
         var excludedOrigins = (await db.ProviderChannels
             .AsNoTracking()
             .Where(x => originIds.Contains(x.ProviderChannelId)
@@ -1173,14 +1226,21 @@ public sealed class SnapshotBuilder(
         string profileId,
         IReadOnlyList<ProfileInput> inputs,
         IReadOnlyList<HeldChannel> held,
+        IReadOnlyList<ChannelIndexEntry> lineup,
         CancellationToken cancellationToken)
     {
+        // A held channel's guide comes from the provider channel standing in for it.
+        var lineupChannelIds = lineup.Select(x => x.ProviderChannelId)
+            .Concat(held.Select(x => x.SourceProviderChannelId))
+            .Where(x => !string.IsNullOrEmpty(x))
+            .ToHashSet(StringComparer.Ordinal);
+
         var guides = new List<string>();
         foreach (var input in inputs)
         {
             guides.Add(await CompileEpgAsync(
                 input.Provider, profileId, input.Epg,
-                held.Where(x => x.Entry.ProviderId == input.Provider.ProviderId).ToList(),
+                held.Where(x => x.Entry.ProviderId == input.Provider.ProviderId).ToList(), lineupChannelIds,
                 keepOnlyOwnChannels: inputs.Count > 1 || held.Count > 0, Stopwatch.StartNew(), cancellationToken));
         }
 
@@ -1273,13 +1333,7 @@ public sealed class SnapshotBuilder(
                 if ((contentType == "vod" && !includeVod) || (contentType == "series" && !includeSeries))
                     continue;
 
-                var fallbackGroup = hasGroup
-                    ? groupName!
-                    : contentType == "series" ? "Series"
-                    : contentType == "vod" ? "Movies"
-                    : "Live";
-
-                pending.Add(new PendingChannel(fallbackGroup, channel, null, null, null));
+                pending.Add(new PendingChannel(CatalogGroupTitle(groupName, contentType)!, channel, null, null, null));
                 continue;
             }
 
@@ -1692,6 +1746,7 @@ public sealed class SnapshotBuilder(
         string profileId,
         EpgData data,
         IReadOnlyList<HeldChannel> held,
+        IReadOnlySet<string> lineupChannelIds,
         bool keepOnlyOwnChannels,
         Stopwatch sw,
         CancellationToken cancellationToken)
@@ -1704,7 +1759,7 @@ public sealed class SnapshotBuilder(
         // the last fetch so a build-only publish can include their cached guide data.
         try
         {
-            await epgChannelMapper.AutoMapAsync(profileId, provider.ProviderId, [.. catalogues.Values], cancellationToken);
+            await epgChannelMapper.AutoMapAsync(profileId, provider.ProviderId, [.. catalogues.Values], cancellationToken, lineupChannelIds);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1949,17 +2004,21 @@ public sealed class SnapshotBuilder(
     {
         // Include ALL channels (live, vod, series) — determine dominant content type per group
         var groupData = channels
-            .Where(x => !string.IsNullOrWhiteSpace(x.GroupTitle) && !string.IsNullOrWhiteSpace(x.StreamUrl))
+            .Where(x => !string.IsNullOrWhiteSpace(x.StreamUrl))
+            .Select(x => (x.GroupTitle, ContentType: LiveClassifier.ClassifyContent(x.StreamUrl)))
+            .Select(x => (GroupTitle: CatalogGroupTitle(x.GroupTitle, x.ContentType), x.ContentType))
+            .Where(x => !string.IsNullOrWhiteSpace(x.GroupTitle))
             // Group identity is (name, content type). Providers routinely publish the same
             // category name as separate live, VOD and series categories; keeping them as one
             // row would let a live group's filter decision silently govern catalog content of
             // the same name, and would hide catalog items behind a live-labelled row.
-            .GroupBy(x => new ProviderGroupKey(x.GroupTitle!, LiveClassifier.ClassifyContent(x.StreamUrl)))
+            .GroupBy(x => new ProviderGroupKey(x.GroupTitle!, x.ContentType))
             .ToDictionary(g => g.Key, g => g.Count());
 
         if (catalogItems is not null)
         {
             foreach (var group in catalogItems
+                         .Select(x => (GroupTitle: CatalogGroupTitle(x.GroupTitle, x.ContentType), x.ContentType))
                          .Where(x => !string.IsNullOrWhiteSpace(x.GroupTitle))
                          .GroupBy(x => new ProviderGroupKey(x.GroupTitle!, x.ContentType)))
             {
@@ -2094,6 +2153,16 @@ public sealed class SnapshotBuilder(
     /// </summary>
     internal readonly record struct ProviderGroupKey(string RawName, string ContentType);
 
+    /// <summary>
+    /// Movies and series without a category are stored and published under a fixed one, so a build
+    /// from the stored catalog keeps them. A live channel without a group stays without one.
+    /// </summary>
+    private static string? CatalogGroupTitle(string? groupTitle, string contentType)
+        => !string.IsNullOrWhiteSpace(groupTitle) ? groupTitle
+            : contentType == "series" ? "Series"
+            : contentType == "vod" ? "Movies"
+            : groupTitle;
+
     private async Task SyncCatalogItemsAsync(
         Provider provider,
         IReadOnlyList<ParsedProviderChannel> channels,
@@ -2122,8 +2191,7 @@ public sealed class SnapshotBuilder(
                 cancellationToken.ThrowIfCancellationRequested();
 
             var channel = channels[index];
-            if (string.IsNullOrWhiteSpace(channel.StreamUrl)
-                || string.IsNullOrWhiteSpace(channel.GroupTitle))
+            if (string.IsNullOrWhiteSpace(channel.StreamUrl))
                 continue;
 
             var contentType = LiveClassifier.ClassifyContent(channel.StreamUrl);
@@ -2132,16 +2200,18 @@ public sealed class SnapshotBuilder(
 
             applicableTypes.Add(contentType);
             if (!groupNameToId.TryGetValue(
-                    new ProviderGroupKey(channel.GroupTitle, contentType),
+                    new ProviderGroupKey(CatalogGroupTitle(channel.GroupTitle, contentType)!, contentType),
                     out var providerGroupId))
                 continue;
 
-            var title = channel.CatalogTitle?.Trim();
+            // Kept exactly as the provider sent it: stream keys are made from it, so a trimmed copy
+            // would give a build other URLs than the refresh before it.
+            var title = channel.CatalogTitle;
             if (string.IsNullOrWhiteSpace(title))
             {
                 title = contentType == "series"
                     ? ExtractSeriesName(channel.DisplayName)
-                    : channel.DisplayName.Trim();
+                    : channel.DisplayName;
             }
             if (string.IsNullOrWhiteSpace(title))
                 continue;
@@ -2186,17 +2256,16 @@ public sealed class SnapshotBuilder(
             {
                 if (string.IsNullOrWhiteSpace(item.ProviderItemId)
                     || string.IsNullOrWhiteSpace(item.Title)
-                    || string.IsNullOrWhiteSpace(item.GroupTitle)
                     || item.ContentType is not ("vod" or "series")
-                    || !groupNameToId.TryGetValue(new ProviderGroupKey(item.GroupTitle, item.ContentType), out var providerGroupId))
+                    || !groupNameToId.TryGetValue(new ProviderGroupKey(CatalogGroupTitle(item.GroupTitle, item.ContentType)!, item.ContentType), out var providerGroupId))
                     continue;
 
                 applicableTypes.Add(item.ContentType);
                 var key = (providerGroupId, $"id:{item.ProviderItemId.Trim()}", item.ContentType);
                 if (rows.TryGetValue(key, out var expanded))
-                    rows[key] = (item.Title.Trim(), expanded.EpisodeCount, item.ArtworkUrl ?? expanded.ArtworkUrl, expanded.StreamUrl);
+                    rows[key] = (item.Title, expanded.EpisodeCount, item.ArtworkUrl ?? expanded.ArtworkUrl, expanded.StreamUrl);
                 else
-                    rows[key] = (item.Title.Trim(), 0, item.ArtworkUrl, null);
+                    rows[key] = (item.Title, 0, item.ArtworkUrl, null);
             }
         }
 

@@ -162,7 +162,7 @@
                 ProfileId, ChannelId, _sources.Select(x => x.ProviderChannelId).ToList(), CancellationToken.None);
             _error = found ? error : "This channel is no longer published.";
             if (_error is null)
-                MudDialog.Close(DialogResult.Ok(true));
+                MudDialog.Close(DialogResult.Ok(_sources.Count - 1));
         }
         catch (Exception ex) { _error = $"Failed to save sources: {ex.Message}"; }
         finally { _saving = false; }

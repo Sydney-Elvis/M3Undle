@@ -901,6 +901,138 @@ public sealed class SnapshotHandlingTests
         }
     }
 
+    // A finished series expansion is published by a build, so the build must give the lineup the next
+    // refresh gives: same titles, groups and stream keys, whatever shape the provider's catalog is in.
+    [TestMethod]
+    public async Task SnapshotBuilder_BuildOnly_AfterSeriesExpansion_MatchesNextRefresh()
+    {
+        var previousKey = Environment.GetEnvironmentVariable("M3UNDLE_ENCRYPTION_KEY");
+        Environment.SetEnvironmentVariable("M3UNDLE_ENCRYPTION_KEY", Convert.ToBase64String(new byte[32]));
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            await using var fixture = await CreateFixtureAsync();
+            await using (var setup = fixture.CreateDbContext())
+            {
+                setup.Profiles.Add(NewProfile("profile-1"));
+                var provider = NewProvider("provider-1");
+                provider.XtreamBaseUrl = "http://panel.example.invalid";
+                provider.XtreamUsername = "user";
+                provider.XtreamEncryptedPassword = new SecretEncryptionService(
+                    new EnvironmentVariableService(NullLogger<EnvironmentVariableService>.Instance)).Encrypt("pass");
+                provider.IncludeVod = true;
+                provider.IncludeSeries = true;
+                setup.Providers.Add(provider);
+                setup.ProfileProviders.Add(NewProfileProvider("provider-1", "profile-1"));
+                await setup.SaveChangesAsync();
+            }
+
+            async Task<List<string>> PublishAsync(Func<SnapshotBuilder, Task> run)
+            {
+                await using (var db = fixture.CreateDbContext())
+                    await run(CreateBuilder(db, HttpStatusCode.OK, "", tempDir, handler: new CatalogPanelHandler()));
+                await using var read = fixture.CreateDbContext();
+                var path = (await read.Snapshots.SingleAsync(x => x.Status == "active")).ChannelIndexPath;
+                var lines = new List<string>();
+                await foreach (var x in ChannelIndexStore.StreamAllAsync(path, CancellationToken.None))
+                    lines.Add($"{x.StreamKey}|{x.DisplayName}|{x.GroupTitle}|{x.StreamUrl}");
+                lines.Sort(StringComparer.Ordinal);
+                return lines;
+            }
+
+            var first = await PublishAsync(b => b.RunAsync(CancellationToken.None));
+            Assert.HasCount(2, first, "Two movies; no episodes are known yet.");
+
+            await using (var db = fixture.CreateDbContext())
+            {
+                foreach (var id in new[] { 1, 2 })
+                    db.XtreamSeriesCache.Add(new XtreamSeriesCache
+                    {
+                        ProviderId = "provider-1",
+                        SeriesId = id,
+                        LastModifiedEpoch = 100,
+                        EpisodesJson = """{"episodes":{"1":[{"id":"#1","episode_num":1,"title":"Pilot"},{"id":"#2","episode_num":2,"title":"Second"}]}}""".Replace("#", id.ToString()),
+                    });
+                await db.SaveChangesAsync();
+            }
+
+            var built = await PublishAsync(b => b.BuildOnlyAsync(CancellationToken.None));
+            Assert.HasCount(6, built);
+            Assert.IsEmpty(first.Except(built).ToList(), "Nothing already published may move or disappear.");
+            await using (var db = fixture.CreateDbContext())
+                CollectionAssert.AreEqual(new[] { 2, 2 },
+                    await db.CatalogItems.Where(x => x.ContentType == "series").Select(x => x.EpisodeCount).ToArrayAsync());
+
+            CollectionAssert.AreEqual(built, await PublishAsync(b => b.RunAsync(CancellationToken.None)));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("M3UNDLE_ENCRYPTION_KEY", previousKey);
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    // The stored catalog does not hold a playlist movie's tvg-id, which its key is made from.
+    [TestMethod]
+    public async Task SnapshotBuilder_BuildOnly_KeepsThePublishedKeyOfAPlaylistMovieWithATvgId()
+    {
+        const string playlist = "#EXTM3U\n#EXTINF:-1 tvg-id=\"movie.one\" group-title=\"Movies\",Movie One\nhttp://example.com/movie/user/pass/200.mkv\n";
+        await using var fixture = await CreateFixtureAsync();
+        await using (var setup = fixture.CreateDbContext())
+        {
+            setup.Profiles.Add(NewProfile("profile-1"));
+            var provider = NewProvider("provider-1");
+            provider.IncludeVod = true;
+            setup.Providers.Add(provider);
+            setup.ProfileProviders.Add(NewProfileProvider("provider-1", "profile-1"));
+            await setup.SaveChangesAsync();
+        }
+
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var keys = new List<string>();
+            foreach (var buildOnly in new[] { false, true, false })
+            {
+                await using (var db = fixture.CreateDbContext())
+                {
+                    var builder = CreateBuilder(db, HttpStatusCode.OK, playlist, tempDir);
+                    await (buildOnly ? (Task)builder.BuildOnlyAsync(CancellationToken.None) : builder.RunAsync(CancellationToken.None));
+                }
+
+                await using var read = fixture.CreateDbContext();
+                var path = (await read.Snapshots.SingleAsync(x => x.Status == "active")).ChannelIndexPath;
+                await foreach (var entry in ChannelIndexStore.StreamAllAsync(path, CancellationToken.None))
+                    keys.Add(entry.StreamKey);
+            }
+
+            Assert.HasCount(3, keys);
+            Assert.HasCount(1, keys.Distinct().ToList());
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    // One movie and one series have no category; the others have spaces around their name.
+    private sealed class CatalogPanelHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var url = request.RequestUri!.ToString();
+            var body = url[(url.IndexOf("action=", StringComparison.Ordinal) + 7)..] switch
+            {
+                "get_live_categories" or "get_vod_categories" or "get_series_categories" => """[{"category_id":"1","category_name":"Category"}]""",
+                "get_live_streams" => """[{"stream_id":1,"name":"Live One","category_id":"1"}]""",
+                "get_vod_streams" => """[{"stream_id":2,"name":" Movie One ","category_id":"1"},{"stream_id":3,"name":"Movie Two"}]""",
+                "get_series" => """[{"series_id":1,"name":" Show One ","category_id":"1","last_modified":"100"},{"series_id":2,"name":"Show Two","last_modified":"100"}]""",
+                _ => """{"user_info":{"auth":1,"status":"Active"}}""",
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
+        }
+    }
+
     [TestMethod]
     public async Task SnapshotBuilder_SplitsSameNamedGroups_ByContentType()
     {
@@ -1467,6 +1599,22 @@ public sealed class SnapshotHandlingTests
                     LastSeenUtc = DateTime.UtcNow,
                 });
 
+                // Same name as the guide channel; only the one in the lineup may be matched to it.
+                foreach (var (id, groupTitle) in new[] { ("ch-auto", "Live"), ("ch-not-in-lineup", "Other") })
+                    setup.ProviderChannels.Add(new ProviderChannel
+                    {
+                        ProviderChannelId = id,
+                        ProviderId = "provider-1",
+                        DisplayName = "CBS",
+                        StreamUrl = $"http://example.com/live/user/pass/{id}.ts",
+                        GroupTitle = groupTitle,
+                        Active = true,
+                        ContentType = "live",
+                        LastFetchRunId = fetchRunId,
+                        FirstSeenUtc = DateTime.UtcNow,
+                        LastSeenUtc = DateTime.UtcNow,
+                    });
+
                 // ChannelMode = "all" (GroupModeAutoUpdate): all live channels auto-included without
                 // needing per-channel ProfileGroupChannelFilter rows.
                 setup.ProfileGroupFilters.Add(new ProfileGroupFilter
@@ -1544,6 +1692,10 @@ public sealed class SnapshotHandlingTests
                 guide.Contains("Morning News"),
                 "build-only must recompile EPG from cached sources so selected channels receive guide data.");
             Assert.IsFalse(guide.Contains("Old programme"));
+            CollectionAssert.AreEquivalent(
+                new[] { providerChannelId, "ch-auto" },
+                await verify.EpgChannelMappings.Select(x => x.ProviderChannelId).ToArrayAsync(),
+                "A build matches guide channels for its lineup only.");
             var source = await verify.EpgSources.SingleAsync(x => x.EpgSourceId == epgSourceId);
             Assert.AreEqual(lastEpgSuccessUtc, source.LastSuccessUtc, "A build-only guide compile must not update EPG source freshness.");
             Assert.AreEqual(0, await verify.EpgFetchRuns.CountAsync(), "A build-only guide compile must not create EPG fetch history.");
@@ -2023,6 +2175,7 @@ public sealed class SnapshotHandlingTests
         var encryption = new SecretEncryptionService(envSvc);
         var activityTracker = new RefreshActivityTracker();
         var xtreamServices = new ServiceCollection();
+        xtreamServices.AddDbContext<ApplicationDbContext>(o => o.UseSqlite(db.Database.GetDbConnection()));
         var xtreamSp = xtreamServices.BuildServiceProvider();
         var xtreamClient = new XtreamLineupClient(
             factory,

@@ -129,6 +129,9 @@ public sealed class UpdateChannelSelectionsRequest
     public List<ChannelSelectionItem> Channels { get; set; } = [];
 }
 
+/// <summary>A channel found by name in Channel Mapping, and its place in the lineup.</summary>
+public sealed record ChannelSearchHit(string FilterId, string ProviderChannelId, string DisplayName, bool IsSelected, int? ChannelNumber);
+
 public sealed class ChannelSearchItemDto
 {
     public string ProviderChannelId { get; set; } = string.Empty;
@@ -252,8 +255,10 @@ public sealed class MappedChannelPanelItem
     public string? OutputName { get; set; }
     /// <summary>Set for a custom group's channel, which has no <see cref="FilterId"/>.</summary>
     public string? CustomGroupId { get; set; }
-    /// <summary>The published channel to assign sources to; null until its first build.</summary>
+    /// <summary>The published channel to assign sources to; null until its first build or first backup.</summary>
     public string? ChannelId { get; set; }
+    /// <summary>The provider channel this entry was mapped from.</summary>
+    public string ProviderChannelId { get; set; } = string.Empty;
     public int BackupCount { get; set; }
 }
 

@@ -69,22 +69,21 @@ public sealed class ChannelSourceService(IServiceScopeFactory scopeFactory, ILog
         };
     }
 
-    /// <summary>Live channels of this profile's providers whose name contains the search text.</summary>
+    /// <summary>Live channels of this profile's providers whose name contains every word of the search.</summary>
     public async Task<List<ChannelSourceDto>> SearchCandidatesAsync(string profileId, string? search, CancellationToken cancellationToken)
     {
-        var term = search?.Trim().ToUpperInvariant() ?? string.Empty;
-        if (term.Length < 2)
+        var term = search?.Trim() ?? string.Empty;
+        if (term.Length < ChannelNameSearch.MinLength)
             return [];
 
-        var pattern = "%" + term.Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_") + "%";
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
 
         var matches = db.ProviderChannels
             .Where(x => x.Active && x.ContentType == "live" && !x.IsPlaceholder
                         && x.Provider.Enabled
-                        && x.Provider.ProfileProviders.Any(p => p.ProfileId == profileId && p.Enabled)
-                        && EF.Functions.Like(x.DisplayName.ToUpper(), pattern, @"\"))
+                        && x.Provider.ProfileProviders.Any(p => p.ProfileId == profileId && p.Enabled))
+            .WhereNameMatches(term)
             .OrderBy(x => x.DisplayName.ToUpper())
             .ThenBy(x => x.ProviderChannelId)
             .Take(MaxCandidates);

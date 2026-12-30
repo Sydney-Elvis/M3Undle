@@ -17,22 +17,30 @@ public sealed class EpgChannelMapper(
     /// <summary>
     /// Runs auto-mapping for all channels of <paramref name="providerId"/> against
     /// all enabled EPG sources for that provider within <paramref name="profileId"/>.
-    /// Existing manual mappings are preserved.
+    /// Existing manual mappings are preserved. With <paramref name="onlyChannelIds"/>, other channels
+    /// are left alone, so a build matches its lineup and not everything the provider offers.
     /// </summary>
     public async Task AutoMapAsync(
         string profileId,
         string providerId,
         IReadOnlyList<EpgCatalogue> catalogues,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlySet<string>? onlyChannelIds = null)
     {
         if (catalogues.Count == 0)
             return;
 
         // Load live provider channels for this provider
-        var providerChannels = await db.ProviderChannels
+        var query = db.ProviderChannels
             .AsNoTracking()
-            .Where(x => x.ProviderId == providerId && x.Active && x.ContentType == "live")
-            .ToListAsync(cancellationToken);
+            .Where(x => x.ProviderId == providerId && x.Active && x.ContentType == "live");
+        if (onlyChannelIds is not null)
+        {
+            var ids = onlyChannelIds.ToList();
+            query = query.Where(x => ids.Contains(x.ProviderChannelId));
+        }
+
+        var providerChannels = await query.ToListAsync(cancellationToken);
 
         if (providerChannels.Count == 0)
             return;

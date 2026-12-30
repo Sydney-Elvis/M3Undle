@@ -15,7 +15,7 @@ namespace M3Undle.Web.Tests.Application;
 public sealed class XtreamSeriesExpansionServiceTests
 {
     [TestMethod]
-    public async Task ExpandJob_PersistsEpisodesAndTriggersRefresh()
+    public async Task ExpandJob_PersistsEpisodesAndQueuesBuild()
     {
         var handler = new SeriesInfoHandler
         {
@@ -39,7 +39,8 @@ public sealed class XtreamSeriesExpansionServiceTests
         Assert.IsNotNull(row2);
         Assert.AreEqual(200L, row2!.LastModifiedEpoch);
 
-        Assert.AreEqual(1, refreshTrigger.RefreshCount, "Completion must trigger a snapshot refresh so episodes publish.");
+        Assert.AreEqual(1, refreshTrigger.BuildCount, "Completion must queue a build so episodes publish.");
+        Assert.AreEqual(0, refreshTrigger.RefreshCount, "Publishing saved episodes must not download every provider again.");
     }
 
     [TestMethod]
@@ -82,7 +83,7 @@ public sealed class XtreamSeriesExpansionServiceTests
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         Assert.IsNull(await db.XtreamSeriesCache.FindAsync("p1", 1001),
             "Failed get_series_info must not be cached — it would never retry.");
-        Assert.AreEqual(0, refreshTrigger.RefreshCount, "Nothing saved — no refresh should be triggered.");
+        Assert.AreEqual(0, refreshTrigger.RefreshCount + refreshTrigger.BuildCount, "Nothing saved — nothing to publish.");
     }
 
     [TestMethod]

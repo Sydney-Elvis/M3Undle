@@ -22,7 +22,7 @@ public static class EpgChannelMatcher
             .GroupBy(c => NormalizeName(c.DisplayName), StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
 
-        return FindBestMatch(channel, byExactId, byNormName, sourceChannels);
+        return FindBestMatch(channel, byExactId, byNormName, new EpgFuzzyNameIndex(sourceChannels));
     }
 
     public static string NormalizeName(string? value)
@@ -65,7 +65,7 @@ public static class EpgChannelMatcher
         EpgChannelMatchCandidate channel,
         Dictionary<string, EpgChannelRecord> byExactId,
         Dictionary<string, EpgChannelRecord> byNormName,
-        IReadOnlyList<EpgChannelRecord> allChannels)
+        EpgFuzzyNameIndex fuzzy)
     {
         if (!string.IsNullOrWhiteSpace(channel.TvgId) &&
             byExactId.TryGetValue(channel.TvgId, out var exactMatch))
@@ -90,35 +90,6 @@ public static class EpgChannelMatcher
             }
         }
 
-        var channelTokens = Tokenize(channel.DisplayName);
-        if (channelTokens.Count == 0)
-        {
-            return null;
-        }
-
-        EpgChannelRecord? bestFuzzy = null;
-        var bestScore = 0f;
-        foreach (var source in allChannels)
-        {
-            var sourceTokens = Tokenize(source.DisplayName);
-            if (sourceTokens.Count == 0)
-            {
-                continue;
-            }
-
-            var intersection = channelTokens.Intersect(sourceTokens, StringComparer.OrdinalIgnoreCase).Count();
-            var union = channelTokens.Union(sourceTokens, StringComparer.OrdinalIgnoreCase).Count();
-            var score = union == 0 ? 0f : (float)intersection / union;
-
-            if (score >= 0.6f && score > bestScore)
-            {
-                bestScore = score;
-                bestFuzzy = source;
-            }
-        }
-
-        return bestFuzzy is null
-            ? null
-            : new EpgChannelMatch(bestFuzzy, "auto_fuzzy", bestScore);
+        return fuzzy.FindBestMatch(channel.DisplayName);
     }
 }
