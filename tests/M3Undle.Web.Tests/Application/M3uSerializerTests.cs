@@ -28,6 +28,24 @@ public sealed class M3uSerializerTests
     }
 
     [TestMethod]
+    public async Task WriteAsync_PublishedUrlName_WinsOverTheSourceInUse()
+    {
+        var output = await SerializeSingleChannelAsync(new RenderedLineupChannel(
+            StreamKey: "live-key",
+            DisplayName: "Live One",
+            TvgId: null,
+            TvgName: null,
+            LogoUrl: null,
+            GroupTitle: "News",
+            TvgChno: 101,
+            StreamUrl: "http://backup.test/live/user/pass/777.ts",
+            ContentType: "live",
+            UrlName: "20312.ts"));
+
+        StringAssert.Contains(output, "http://proxy.test/live/live-key/20312.ts");
+    }
+
+    [TestMethod]
     public async Task WriteAsync_LiveM3u8Tail_DoesNotForceTsTail()
     {
         var output = await SerializeSingleChannelAsync(new RenderedLineupChannel(

@@ -195,6 +195,34 @@ public sealed class CombinedLineupTests
     }
 
     [TestMethod]
+    public async Task PublishedUrl_KeepsItsEnding_WhenTheBackupOrANewProviderUrlTakesOver()
+    {
+        await using var test = await TwoProviders.CreateAsync();
+        await test.PublishBothAsync();
+        var published = (await test.ReadLineupAsync()).Single(x => x.DisplayName == "Alpha");
+        await test.AssignBackupAsync(published.ChannelId!, "Alpha", "Bravo");
+        await test.SetProviderEnabledAsync("provider-a", false);
+
+        for (var build = 1; build <= 2; build++)
+        {
+            var held = (await test.BuildAsync()).Single(x => x.StreamKey == published.StreamKey);
+            Assert.AreEqual("http://b.example.invalid/live/alice/s3cret/1.ts", held.StreamUrl);
+        }
+
+        await test.SetProviderEnabledAsync("provider-a", true);
+        await test.RefreshAsync(PrimaryPlaylist.Replace("/1.ts", "/991.ts"), BackupPlaylist.Replace("/1.ts", "/77.ts"));
+        var moved = await test.ReadLineupAsync();
+
+        foreach (var name in new[] { "Alpha", "Bravo" })
+        {
+            var entry = moved.Single(x => x.DisplayName == name);
+            Assert.IsFalse(entry.StreamUrl.EndsWith("/1.ts", StringComparison.Ordinal));
+            Assert.AreEqual("1.ts", entry.UrlName);
+        }
+        Assert.IsNull(moved.Single(x => x.DisplayName == "Charlie").UrlName);
+    }
+
+    [TestMethod]
     public async Task ExcludedPrimaryGroup_StaysOutOfTheLineup_EvenWithABackup()
     {
         await using var test = await TwoProviders.CreateAsync();
@@ -358,6 +386,12 @@ public sealed class CombinedLineupTests
                     .SetProperty(x => x.ChannelMode, "all")
                     .SetProperty(x => x.AutoNumStart, autoNumberFrom)
                     .SetProperty(x => x.AutoNumEnd, autoNumberFrom + 10));
+        }
+
+        public async Task SetProviderEnabledAsync(string providerId, bool enabled)
+        {
+            await using var db = Fixture.CreateDbContext();
+            await db.Providers.Where(x => x.ProviderId == providerId).ExecuteUpdateAsync(s => s.SetProperty(x => x.Enabled, enabled));
         }
 
         public async Task AssignBackupAsync(string channelId, string primaryName, string backupName)

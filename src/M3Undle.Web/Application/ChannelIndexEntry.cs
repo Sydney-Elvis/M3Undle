@@ -16,4 +16,6 @@ public sealed record ChannelIndexEntry(
     string StreamUrl,
     string? ProviderId = null,
     string? ChannelId = null,
-    string? PlacementKey = null);
+    string? PlacementKey = null,
+    // The end of the published live URL, when it differs from what StreamUrl would give.
+    string? UrlName = null);

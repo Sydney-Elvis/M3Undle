@@ -438,7 +438,9 @@ public sealed class ChannelStreamSession : IAsyncDisposable
                     if (IsStartingBounded)
                         startupCts.CancelAfter(_source.StartupBudget!.Value);
 
-                    await using var upstream = await _upstreamConnector.ConnectAsync(_source, _currentRecoveryPolicy, startupCts.Token);
+                    // The limit is for starting only; a reconnect has none.
+                    var source = IsStartingBounded ? _source : _source with { StartupBudget = null };
+                    await using var upstream = await _upstreamConnector.ConnectAsync(source, _currentRecoveryPolicy, startupCts.Token);
                     var media = IsStartingBounded
                         ? await StartupMediaValidator.ValidateAsync(upstream.Stream, startupCts.Token)
                         : upstream.Stream;

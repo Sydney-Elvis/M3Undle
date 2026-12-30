@@ -23,7 +23,7 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 - Adding a provider while a refresh is running now refreshes it afterwards. It used to stay empty until the next refresh
 - An unexpectedly empty lineup is no longer published; the last one stays and a system event is raised
 
-- A live channel's stream URL is now kept once published, so a provider changing its address, credentials or a channel name no longer changes the URL your clients use. Renaming an output group keeps it too. A provider renaming one of its own groups still creates new channels
+- A live channel's stream URL is now kept once published, so a provider changing its address, credentials or a channel name, or a backup taking the channel over, no longer changes the URL your clients use. Renaming an output group keeps it too. A provider renaming one of its own groups still creates new channels
 - A change to a published channel's name, logo, group, guide ID or provider address is now published even when no channel was added, removed or renumbered
 
 ---

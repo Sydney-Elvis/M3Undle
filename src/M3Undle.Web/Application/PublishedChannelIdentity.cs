@@ -7,7 +7,8 @@ namespace M3Undle.Web.Application;
 /// <summary>
 /// Gives each published live channel a stored stream key. The key is derived once; after that the
 /// stored one is used, so a changed provider URL, credential, channel name or group name does not
-/// change the URL a client has cached. Movies and episodes keep their derived keys.
+/// change the URL a client has cached. The end of the URL is kept too: the server ignores it, but
+/// some players identify a channel by its whole URL. Movies and episodes keep their derived keys.
 /// </summary>
 public static class PublishedChannelIdentity
 {
@@ -50,7 +51,7 @@ public static class PublishedChannelIdentity
                 owners[key.Value] = (row.OriginProviderChannelId!, row.ChannelId);
         }
 
-        var (previousByPlacement, previousByGroup) = await ReadPreviousKeysAsync(previousIndexPath, cancellationToken);
+        var (previousByPlacement, previousByGroup, previousUrlNames) = await ReadPreviousKeysAsync(previousIndexPath, cancellationToken);
 
         // The lineup placement goes first so that it owns a key shared with a custom group.
         var live = Enumerable.Range(0, entries.Count)
@@ -158,6 +159,16 @@ public static class PublishedChannelIdentity
             entries[i] = entry with { StreamKey = key, ChannelId = row.ChannelId };
         }
 
+        foreach (var i in live)
+        {
+            var entry = entries[i];
+            if (previousUrlNames.TryGetValue(entry.StreamKey, out var urlName)
+                && urlName != M3uSerializer.BuildLivePlaybackTail(entry.StreamUrl))
+            {
+                entries[i] = entry with { UrlName = urlName };
+            }
+        }
+
         if (catalogFromCache)
             await KeepCatalogKeysAsync(entries, previousIndexPath, cancellationToken);
 
@@ -217,13 +228,17 @@ public static class PublishedChannelIdentity
         db.CanonicalChannels.RemoveRange(rows.Where(x => orphaned.Contains(x.ChannelId)));
     }
 
-    private static async Task<(Dictionary<(string, string), string> ByPlacement, Dictionary<(string, string?), string> ByGroup)>
+    private static async Task<(
+        Dictionary<(string, string), string> ByPlacement,
+        Dictionary<(string, string?), string> ByGroup,
+        Dictionary<string, string> UrlNames)>
         ReadPreviousKeysAsync(string? indexPath, CancellationToken cancellationToken)
     {
         var byPlacement = new Dictionary<(string, string), string>();
         var byGroup = new Dictionary<(string, string?), string>();
+        var urlNames = new Dictionary<string, string>(StringComparer.Ordinal);
         if (indexPath is null || !File.Exists(indexPath))
-            return (byPlacement, byGroup);
+            return (byPlacement, byGroup, urlNames);
 
         await foreach (var entry in ChannelIndexStore.StreamAllAsync(indexPath, cancellationToken))
         {
@@ -233,8 +248,10 @@ public static class PublishedChannelIdentity
             if (entry.PlacementKey is not null)
                 byPlacement.TryAdd((entry.ProviderChannelId, entry.PlacementKey), entry.StreamKey);
             byGroup.TryAdd((entry.ProviderChannelId, entry.GroupTitle), entry.StreamKey);
+            if ((entry.UrlName ?? M3uSerializer.BuildLivePlaybackTail(entry.StreamUrl)) is { } urlName)
+                urlNames.TryAdd(entry.StreamKey, urlName);
         }
 
-        return (byPlacement, byGroup);
+        return (byPlacement, byGroup, urlNames);
     }
 }
