@@ -24,7 +24,7 @@ These are page-allocation estimates, not per-table figures.
 
 ## Compact the database
 
-Select **Compact database** and confirm. M3Undle then:
+Select **Compact database** and confirm. The button is disabled when there is no meaningful unused space. M3Undle then:
 
 1. Checks that there is enough free disk space and stops before changing anything if there is not.
 2. Saves a copy of the database under `/data/backups/` (a file named `m3undle-precompact-….db`).

@@ -474,11 +474,7 @@ public sealed class SnapshotBuilder(
             return (false, null, null);
 
         var inputs = new List<ProfileInput>();
-        foreach (var provider in links
-                     .OrderBy(x => x.Priority)
-                     .ThenBy(x => x.Provider.CreatedUtc)
-                     .ThenBy(x => x.ProviderId, StringComparer.Ordinal)
-                     .Select(x => x.Provider))
+        foreach (var provider in InLineupOrder(links))
         {
             if (synced.TryGetValue(provider.ProviderId, out var sync))
             {
@@ -712,18 +708,27 @@ public sealed class SnapshotBuilder(
                 CancellationToken.None);
     }
 
-    private async Task<(bool Succeeded, string? ErrorSummary, string? ChangeClass)> BuildSnapshotFromDbAsync(
+    internal sealed record LineupProvider(
+        string ProviderId,
+        bool IncludeVod,
+        bool IncludeSeries,
+        IReadOnlyList<ParsedProviderChannel> CatalogChannels);
+
+    internal sealed record LiveBuildInputs(
+        List<ProviderSelection> Selections,
+        List<ChannelIndexEntry> Held,
+        bool AnythingIncluded);
+
+    /// <summary>
+    /// Everything <see cref="BuildLineup"/> needs for a profile, with providers in lineup order. The build
+    /// and the mapping page's preview both use it, so the preview cannot disagree with what gets published.
+    /// </summary>
+    internal static async Task<LiveBuildInputs> LoadLiveBuildInputsAsync(
+        ApplicationDbContext db,
         string profileId,
-        IReadOnlyList<ProfileInput> inputs,
+        IReadOnlyList<LineupProvider> providers,
         CancellationToken cancellationToken)
     {
-        // Load the current active snapshot for this profile so we can classify the change
-        var prevSnapshot = await db.Snapshots
-            .AsNoTracking()
-            .Where(s => s.ProfileId == profileId && s.Status == "active")
-            .OrderByDescending(s => s.CreatedUtc)
-            .FirstOrDefaultAsync(cancellationToken);
-
         // Load structured event interest rules for this profile (profile-wide + group-scoped)
         var allInterestRules = await db.ProfileEventInterestRules
             .AsNoTracking()
@@ -737,16 +742,14 @@ public sealed class SnapshotBuilder(
             .Where(x => x.ProfileId == profileId
                         && x.Decision == LineupReviewSemantics.GroupDecisionInclude)
             .ToListAsync(cancellationToken);
-        var contributing = inputs.Select(x => x.Provider.ProviderId).ToHashSet(StringComparer.Ordinal);
+        var contributing = providers.Select(x => x.ProviderId).ToHashSet(StringComparer.Ordinal);
 
-        var selections = new List<ProviderSelection>(inputs.Count);
+        var selections = new List<ProviderSelection>(providers.Count);
         var liveChannelIds = new HashSet<string>(StringComparer.Ordinal);
         var anythingIncluded = false;
 
-        foreach (var input in inputs)
+        foreach (var provider in providers)
         {
-            var provider = input.Provider;
-
             // Load live channels from DB (VOD/series are not persisted — sourced from the catalog)
             var dbChannels = await db.ProviderChannels
                 .AsNoTracking()
@@ -758,7 +761,7 @@ public sealed class SnapshotBuilder(
 
             if (provider.IncludeVod || provider.IncludeSeries)
             {
-                foreach (var ch in input.CatalogChannels)
+                foreach (var ch in provider.CatalogChannels)
                 {
                     if (string.IsNullOrWhiteSpace(ch.StreamUrl)) continue;
                     var contentType = LiveClassifier.ClassifyContent(ch.StreamUrl);
@@ -848,7 +851,14 @@ public sealed class SnapshotBuilder(
                 channels.Any(c => c.ContentType != "live" || (c.GroupTitle is not null && includedGroups.ContainsKey(c.GroupTitle)))));
         }
 
-        var held = await LoadHeldChannelsAsync(profileId, contributing, liveChannelIds, cancellationToken);
+        var held = await LoadHeldChannelsAsync(db, profileId, contributing, liveChannelIds, cancellationToken);
+
+        return new LiveBuildInputs(selections, held, anythingIncluded);
+    }
+
+    internal static List<ChannelIndexEntry> BuildLineup(LiveBuildInputs inputs, string profileId)
+    {
+        var (selections, held, _) = inputs;
 
         // Every pinned number is reserved first, then providers are numbered one at a time, so the
         // first provider's numbers are the ones it would get on its own.
@@ -861,6 +871,36 @@ public sealed class SnapshotBuilder(
         var channelIndex = GroupTogether(selections
             .SelectMany(x => NumberChannels(x.Pending, x.IncludedGroups, profileId, x.ProviderId, numbering))
             .Concat(held));
+
+        return channelIndex;
+    }
+
+    /// <summary>The order providers appear in a combined lineup.</summary>
+    internal static IEnumerable<Provider> InLineupOrder(IEnumerable<ProfileProvider> links) =>
+        links.OrderBy(x => x.Priority)
+            .ThenBy(x => x.Provider.CreatedUtc)
+            .ThenBy(x => x.ProviderId, StringComparer.Ordinal)
+            .Select(x => x.Provider);
+
+    private async Task<(bool Succeeded, string? ErrorSummary, string? ChangeClass)> BuildSnapshotFromDbAsync(
+        string profileId,
+        IReadOnlyList<ProfileInput> inputs,
+        CancellationToken cancellationToken)
+    {
+        // Load the current active snapshot for this profile so we can classify the change
+        var prevSnapshot = await db.Snapshots
+            .AsNoTracking()
+            .Where(s => s.ProfileId == profileId && s.Status == "active")
+            .OrderByDescending(s => s.CreatedUtc)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var lineup = await LoadLiveBuildInputsAsync(
+            db,
+            profileId,
+            inputs.Select(x => new LineupProvider(x.Provider.ProviderId, x.Provider.IncludeVod, x.Provider.IncludeSeries, x.CatalogChannels)).ToList(),
+            cancellationToken);
+        var (selections, held, anythingIncluded) = lineup;
+        var channelIndex = BuildLineup(lineup, profileId);
 
         // An empty lineup is published only when it is empty because nothing is included.
         if (channelIndex.Count == 0 && anythingIncluded && prevSnapshot is { ChannelCountPublished: > 0 }
@@ -893,6 +933,7 @@ public sealed class SnapshotBuilder(
         var xmltvPath = Path.Combine(snapshotDir, "guide.xml");
 
         await ChannelIndexStore.WriteAsync(channelIndexPath, channelIndexIdxPath, channelIndex, cancellationToken);
+        await PublishedLiveChannelStore.WriteAsync(channelIndexPath, channelIndex, cancellationToken);
         await File.WriteAllTextAsync(xmltvPath, xmltvContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken);
 
         int liveCount = 0, vodCount = 0;
@@ -925,6 +966,10 @@ public sealed class SnapshotBuilder(
 
             // The first build after an upgrade changes nothing published but still has keys to store.
             await db.SaveChangesAsync(cancellationToken);
+
+            // A snapshot kept from an earlier release has no live channel list yet.
+            if (File.Exists(prevSnapshot.ChannelIndexPath) && !PublishedLiveChannelStore.Exists(prevSnapshot.ChannelIndexPath))
+                await PublishedLiveChannelStore.WriteAsync(prevSnapshot.ChannelIndexPath, channelIndex, cancellationToken);
 
             logger.LogInformation(
                 "No published change detected for profile {ProfileId} — keeping existing active snapshot {SnapshotId}.",
@@ -987,7 +1032,7 @@ public sealed class SnapshotBuilder(
         return (true, null, changeClass);
     }
 
-    private sealed record ProviderSelection(
+    internal sealed record ProviderSelection(
         string ProviderId,
         IReadOnlyDictionary<string, GroupFilterConfig> IncludedGroups,
         List<PendingChannel> Pending,
@@ -1066,7 +1111,8 @@ public sealed class SnapshotBuilder(
     /// or deleted) but which have a source that is. They keep the name, number, group and guide ID they
     /// were last published with.
     /// </summary>
-    private async Task<List<ChannelIndexEntry>> LoadHeldChannelsAsync(
+    private static async Task<List<ChannelIndexEntry>> LoadHeldChannelsAsync(
+        ApplicationDbContext db,
         string profileId,
         IReadOnlySet<string> contributing,
         IReadOnlySet<string> liveChannelIds,
@@ -1295,7 +1341,10 @@ public sealed class SnapshotBuilder(
             var outputName = group.Key;
 
             var parentFilter = includedGroups.Values
-                .FirstOrDefault(f => string.Equals(f.OutputName, outputName, StringComparison.Ordinal));
+                .Where(f => string.Equals(f.OutputName, outputName, StringComparison.Ordinal))
+                // A member added to a combined group later has no start number of its own.
+                .OrderBy(f => f.AutoNumStart ?? int.MaxValue)
+                .FirstOrDefault();
 
             var withNum = group
                 .Where(x => x.ExplicitNumber.HasValue)

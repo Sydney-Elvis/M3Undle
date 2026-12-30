@@ -137,4 +137,34 @@ public class UrlRedactorTests
         var result = UrlRedactor.RedactAbsoluteUrlOrNull("http://admin:secret@example.com/live?token=abc&output=ts");
         Assert.AreEqual("http://example.com/live", result);
     }
+
+    [TestMethod]
+    [DataRow("http://example.invalid:8080/live/alice/s3cret/101.ts", "http://example.invalid:8080/live/***/***/101.ts")]
+    [DataRow("http://example.invalid/movie/alice/s3cret/7.mkv?x=1", "http://example.invalid/movie/***/***/7.mkv")]
+    [DataRow("http://example.invalid/SERIES/alice/s3cret/7.mp4", "http://example.invalid/SERIES/***/***/7.mp4")]
+    [DataRow("http://example.invalid/timeshift/alice/s3cret/60/2026-01-01:10-00/5.ts", "http://example.invalid/timeshift/***/***/60/2026-01-01:10-00/5.ts")]
+    [DataRow("http://example.invalid/playlist/alice/s3cret/m3u_plus", "http://example.invalid/playlist/***/***/m3u_plus")]
+    [DataRow("http://example.invalid/panel/live/alice/s3cret/101", "http://example.invalid/panel/live/***/***/101")]
+    [DataRow("http://example.invalid/alice/s3cret/12345", "http://example.invalid/***/***/12345")]
+    [DataRow("http://example.invalid/alice/s3cret/12345.m3u8", "http://example.invalid/***/***/12345.m3u8")]
+    [DataRow("http://example.invalid//alice//s3cret/12345.ts", "http://example.invalid//***//***/12345.ts")]
+    [DataRow("http://example.invalid/alice%2Fx/s3%20cret/12345.ts", "http://example.invalid/***/***/12345.ts")]
+    public void RedactUrl_MasksXtreamLoginInPath(string url, string expected)
+        => Assert.AreEqual(expected, UrlRedactor.RedactUrl(url));
+
+    [TestMethod]
+    [DataRow("https://example.invalid/api/v1/playlist.m3u")]
+    [DataRow("http://example.invalid/channels/news/index.m3u8")]
+    [DataRow("http://example.invalid/stream/12345")]
+    [DataRow("http://example.invalid/")]
+    public void RedactUrl_LeavesOrdinaryPathsAlone(string url)
+        => Assert.AreEqual(url, UrlRedactor.RedactUrl(url));
+
+    [TestMethod]
+    [DataRow("http://alice:s3cret@example.invalid:8080/hls/s3cret/1.ts?token=s3cret", "http://example.invalid:8080")]
+    [DataRow("https://example.invalid/hooks/s3cret", "https://example.invalid")]
+    [DataRow("not-a-url s3cret", "")]
+    [DataRow(null, "")]
+    public void RedactToOrigin_KeepsOnlySchemeHostAndPort(string? url, string expected)
+        => Assert.AreEqual(expected, UrlRedactor.RedactToOrigin(url));
 }

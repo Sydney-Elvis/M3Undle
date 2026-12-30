@@ -127,7 +127,7 @@ builder.Services.ConfigureApplicationCookie(options =>
 var sqliteInterceptor = new SqliteConnectionInterceptor();
 builder.Services.AddDbContext<ApplicationDbContext>(options =>
     options
-        .UseSqlite(runtimePaths.DatabaseConnectionString)
+        .UseM3UndleSqlite(runtimePaths.DatabaseConnectionString)
         .AddInterceptors(sqliteInterceptor)
         .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.CoreEventId.FirstWithoutOrderByAndFilterWarning)
             // The checked-in migration snapshot and the installed EF Core package version

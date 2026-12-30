@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace M3Undle.Core.MpegTs;
 
-public sealed class MpegTsBoundaryScanner
+internal sealed class MpegTsBoundaryScanner
 {
     public const int PacketSize = 188;
 

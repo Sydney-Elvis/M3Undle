@@ -1,3 +1,4 @@
+using M3Undle.Core.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 
@@ -53,7 +54,7 @@ public sealed class WebhookAdapter(
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Webhook notify failed for {BaseUrl}", baseUrl);
+            logger.LogWarning(ex, "Webhook notify failed for {BaseUrl}", UrlRedactor.RedactToOrigin(baseUrl));
             return ex.Message;
         }
     }

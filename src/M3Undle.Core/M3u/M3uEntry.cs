@@ -10,6 +10,8 @@ public sealed class M3uEntry
         new(@"\b(?:tvg-id|tvg-name|tvg-logo|group-title|xui-id|tvg-chno|tvg-shift|catchup|catchup-source|catchup-days)\s*=\s*""",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex AttributeRegex = new("[A-Za-z0-9\\-]+=\"[^\"]*\"", RegexOptions.Compiled);
+
     public IReadOnlyList<string> MetadataLines { get; }
     public string? Url { get; }
     public string? Group { get; }
@@ -79,7 +81,7 @@ public sealed class M3uEntry
 
         if (commaIndexes.Count == 0)
         {
-            return -1;
+            return FindSeparatorAfterLastAttribute(line);
         }
 
         foreach (var separatorIndex in commaIndexes)
@@ -91,8 +93,17 @@ public sealed class M3uEntry
             }
         }
 
-        // If all candidates still look malformed, preserve prior behavior.
-        return commaIndexes[0];
+        // A stray quote can hide the real separator, leaving only commas inside attribute values.
+        var fallback = FindSeparatorAfterLastAttribute(line);
+        return fallback >= 0 && !string.IsNullOrWhiteSpace(line[(fallback + 1)..]) ? fallback : commaIndexes[0];
+    }
+
+    /// <summary>Separator lookup that does not depend on balanced quotes, for lines where quote tracking fails.</summary>
+    private static int FindSeparatorAfterLastAttribute(string line)
+    {
+        var attributes = AttributeRegex.Matches(line);
+        var start = attributes.Count == 0 ? 0 : attributes[^1].Index + attributes[^1].Length;
+        return line.IndexOf(',', start);
     }
 
     private static bool LooksLikeLeakedMetadata(string candidateTitle)

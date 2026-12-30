@@ -18,6 +18,43 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 
 ---
 
+## [v1.1.1] — 2026-12-27
+
+Fixes Channel Mapping on large catalogs and Auto-update groups, lets you see the channel lineup before building it, and keeps provider logins out of logs and previews.
+
+### Security
+
+- **Provider logins no longer appear in logs or the provider preview.** HLS playback wrote the full provider URL to the log, and the provider preview showed Xtream stream URLs with the username and password in the path. HLS and webhook log lines now show only the scheme, host and port, and the preview masks the login. If you have shared M3Undle logs that include HLS playback, consider changing that provider's password
+
+### Fixed
+
+- **Build Output no longer fails on very large catalogs.** A provider with more than 32,766 series hit a SQLite limit (`too many SQL variables`), so lineup changes were only published by a full refresh
+- **Mapped previews the lineup before you build.** It shows the live channels and numbers the next build will publish, with anything not yet in the output marked as pending
+- **Auto-update groups now ask for a Start #.** Group Settings has a Start # field showing the numbers the group will get, and choosing Auto-update is not saved until it is filled in. Existing Auto-update groups without one are marked **Required** and stay unnumbered until you set it
+- **Auto-update and custom group channels now appear under Mapped** in Channel Mapping. Numbers assigned during a build are shown after the first build or refresh on this version
+- **Start # on a combined group is now saved.** It was only used while ticking channels and was lost on reload, and it had no effect in Auto-update mode. Groups in Auto-update mode are marked with an **auto** chip
+- Channel Mapping now shows an error when building output fails, instead of only stopping the progress indicator
+- **Compact database is disabled when there is nothing to reclaim.** The confirmation dialog's **Compact** button appeared to do nothing
+- A stray quote in an M3U channel's attributes no longer leaves the channel without its name, or with attribute text as its name. An affected channel gets its real name on the next refresh, which also gives it a new stream key
+
+### Core package
+
+- `M3Undle.Core` is now versioned `1.0.0-beta.2`. `UrlRedactor.RedactToOrigin` is new, and the MPEG-TS types are no longer public because only M3Undle itself uses them
+
+### Upgrade notes
+
+- No database migration
+- Auto-update groups without a Start # are marked **Required** in Channel Mapping and stay unnumbered until you set one
+
+**Container images**
+
+```text
+ghcr.io/sydney-elvis/m3undle:v1.1.1
+ghcr.io/sydney-elvis/m3undle:latest
+```
+
+---
+
 ## [v1.1.0] — 2026-12-21
 
 Adds database compaction. Deleting a large provider frees space inside the SQLite database for M3Undle to reuse, but the file never shrank on its own; you can now see how much is reclaimable and give it back to the host from the UI.
