@@ -1288,13 +1288,23 @@
                 else
                 {
                     <Virtualize Items="@_panelItems" Context="item" ItemSize="22">
-                        <MudTooltip Text="@(item.IsLive ? "Live — in current output" : "Pending rebuild")" Arrow="true" Placement="Placement.Left">
-                            <div class="panel-channel-row panel-channel-link" @onclick="@(() => NavigateToGroupAsync(item))">
-                                <span class="ch-dot @(item.IsLive ? "ch-dot-live" : "ch-dot-pending")"></span>
-                                <span class="ch-num">@(item.ChannelNumber?.ToString() ?? "—")</span>
-                                <span class="ch-name">@item.DisplayName</span>
-                            </div>
-                        </MudTooltip>
+                        <div class="panel-channel-row">
+                            <MudTooltip Text="@(item.IsLive ? "Live — in current output" : "Pending rebuild")" Arrow="true" Placement="Placement.Left"
+                                        RootClass="panel-channel-row-main">
+                                <div class="panel-channel-target panel-channel-link" @onclick="@(() => NavigateToGroupAsync(item))">
+                                    <span class="ch-dot @(item.IsLive ? "ch-dot-live" : "ch-dot-pending")"></span>
+                                    <span class="ch-num">@(item.ChannelNumber?.ToString() ?? "—")</span>
+                                    <span class="ch-name">@item.DisplayName</span>
+                                </div>
+                            </MudTooltip>
+                            <MudTooltip Text="@GetSourcesTooltip(item)" Arrow="true" Placement="Placement.Left">
+                                <MudIconButton Icon="@Icons.Material.Filled.AltRoute" Size="Size.Small" aria-label="Backup sources"
+                                               Color="@(item.BackupCount > 0 ? Color.Primary : Color.Default)"
+                                               Disabled="@(item.ChannelId is null)"
+                                               Style="padding:0; font-size:1rem;"
+                                               OnClick="@(() => OpenSourcesAsync(item))" />
+                            </MudTooltip>
+                        </div>
                     </Virtualize>
                 }
             </div>
@@ -2385,6 +2395,31 @@
 
     private static string SanitizeDomId(string name) =>
         string.Concat(name.Select(c => char.IsLetterOrDigit(c) ? char.ToLowerInvariant(c) : '-'));
+
+    private static string GetSourcesTooltip(MappedChannelPanelItem item) => item switch
+    {
+        { ChannelId: null } => "Build output before adding a backup source",
+        { BackupCount: 0 } => "Add a backup source",
+        { BackupCount: 1 } => "1 backup source — click to change",
+        _ => $"{item.BackupCount} backup sources — click to change",
+    };
+
+    private async Task OpenSourcesAsync(MappedChannelPanelItem item)
+    {
+        if (_profileId is null || item.ChannelId is null) return;
+
+        var dialog = await DialogService.ShowAsync<ChannelSourcesDialog>(
+            $"Sources for {item.DisplayName}",
+            new DialogParameters<ChannelSourcesDialog>
+            {
+                { x => x.ProfileId, _profileId },
+                { x => x.ChannelId, item.ChannelId },
+            },
+            new DialogOptions { MaxWidth = MaxWidth.Medium, CloseButton = true });
+
+        if (await dialog.Result is { Canceled: false })
+            await LoadPanelAsync();
+    }
 
     private async Task NavigateToGroupAsync(MappedChannelPanelItem item)
     {

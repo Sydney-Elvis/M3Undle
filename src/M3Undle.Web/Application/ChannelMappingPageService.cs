@@ -471,21 +471,13 @@ public sealed class ChannelMappingPageService(
         var filters = await db.ProfileGroupFilters
             .AsNoTracking()
             .Where(x => x.ProfileId == profileId && x.Decision == LineupReviewSemantics.GroupDecisionInclude)
-            .Select(x => new { x.ProfileGroupFilterId, x.OutputName, x.ProviderGroup.RawName })
+            .Select(x => new { x.ProfileGroupFilterId, x.OutputName, x.ProviderGroup.RawName, x.ProviderGroup.ProviderId })
             .ToListAsync(cancellationToken);
 
-        var customGroups = await db.ProfileCustomGroups
-            .AsNoTracking()
-            .Where(x => x.ProfileId == profileId && x.Decision == LineupReviewSemantics.GroupDecisionInclude)
-            .Select(x => new { x.CustomGroupId, x.Name })
-            .ToListAsync(cancellationToken);
-
-        // Keyed by the group name channels are published under.
-        var groups = new Dictionary<string, (string FilterId, string? OutputName, string? CustomGroupId)>(StringComparer.Ordinal);
+        // Providers may publish under the same group name, so each is looked up under its own.
+        var groups = new Dictionary<(string ProviderId, string Name), (string FilterId, string? OutputName)>();
         foreach (var filter in filters)
-            groups.TryAdd(filter.OutputName ?? filter.RawName, (filter.ProfileGroupFilterId, filter.OutputName, null));
-        foreach (var custom in customGroups)
-            groups.TryAdd(custom.Name, (string.Empty, null, custom.CustomGroupId));
+            groups.TryAdd((filter.ProviderId, filter.OutputName ?? filter.RawName), (filter.ProfileGroupFilterId, filter.OutputName));
 
         var links = await db.ProfileProviders
             .AsNoTracking()
@@ -505,18 +497,39 @@ public sealed class ChannelMappingPageService(
                 .ToList(),
             cancellationToken);
 
+        // A channel listed twice under one group name is published, and stored, once.
+        var stored = (await db.CanonicalChannels
+                .AsNoTracking()
+                .Where(x => x.ProfileId == profileId && x.OriginProviderChannelId != null)
+                .Select(x => new { x.ChannelId, Origin = x.OriginProviderChannelId!, x.GroupName, x.PlacementKey, SourceCount = x.ChannelSources.Count })
+                .ToListAsync(cancellationToken))
+            .ToLookup(x => x.Origin, StringComparer.Ordinal);
+
         var items = new List<MappedChannelPanelItem>();
         foreach (var entry in SnapshotBuilder.BuildLineup(inputs, profileId))
         {
-            var group = groups.GetValueOrDefault(entry.GroupTitle ?? string.Empty);
+            var customGroupId = PublishedChannelIdentity.CustomGroupIdOf(entry.PlacementKey);
+            (string FilterId, string? OutputName) group = default;
+            if (customGroupId is null
+                && !groups.TryGetValue((entry.ProviderId ?? string.Empty, entry.GroupTitle ?? string.Empty), out group))
+            {
+                // A channel playing from a backup keeps the group of the provider it came from.
+                group = groups.FirstOrDefault(x => x.Key.Name == entry.GroupTitle).Value;
+            }
+
+            var channel = stored[entry.ProviderChannelId].FirstOrDefault(x => x.PlacementKey == entry.PlacementKey)
+                ?? stored[entry.ProviderChannelId].FirstOrDefault(x => x.GroupName == entry.GroupTitle);
+
             items.Add(new MappedChannelPanelItem
             {
+                ChannelId = channel?.ChannelId,
+                BackupCount = Math.Max(0, (channel?.SourceCount ?? 0) - 1),
                 ChannelNumber = entry.TvgChno,
                 DisplayName = entry.DisplayName,
                 IsLive = published.Contains(new PublishedLiveChannel(entry.TvgChno, entry.DisplayName, entry.GroupTitle)),
                 FilterId = group.FilterId ?? string.Empty,
                 OutputName = group.OutputName,
-                CustomGroupId = group.CustomGroupId,
+                CustomGroupId = customGroupId,
             });
         }
 

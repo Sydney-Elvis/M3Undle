@@ -8,7 +8,7 @@ Adding a provider doesn't publish its channels by itself. Provider groups initia
 
 ## Multiple providers, one lineup
 
-You can configure and browse multiple providers at once. A profile can link to more than one provider (each with a priority), letting you build one combined output lineup from several sources. The shared `/m3u/m3undle.m3u` and `/xmltv/m3undle.xml` endpoints always serve the currently *active* profile's output.
+You can configure and browse multiple providers at once. A profile can link to more than one provider (each with a priority), letting you build one combined output lineup from several sources. You can also give a channel [backup sources](../guides/build-a-lineup.md#add-backup-sources) from any of those providers. The shared `/m3u/m3undle.m3u` and `/xmltv/m3undle.xml` endpoints always serve the currently *active* profile's output.
 
 ## What a provider tracks
 

@@ -2,7 +2,15 @@
 
 Live IPTV sources misbehave: streams stall, connections drop, and some channels send corrupted data. M3Undle's job is to ride out as much of that as possible so your player never notices — and when a channel keeps misbehaving, to adapt automatically. This page explains what happens behind the scenes and where you can watch it or tune it.
 
-One honest note up front: "failover" here means failing over to a *fresh connection or a cleaner relay path for the same channel*. M3Undle does not automatically switch a channel to a different provider — each profile publishes channels from its own provider.
+One honest note up front: M3Undle can switch a channel to a different source only **when someone starts watching**, and only to a backup you have assigned. Once a stream is playing, "failover" means a *fresh connection or a cleaner relay path for the same source*.
+
+## When a channel does not start
+
+If you have [assigned backup sources](../guides/build-a-lineup.md#add-backup-sources) to a channel, M3Undle tries them in order each time the channel is tuned. It moves to the next source when one refuses the connection, returns an error, sends no video within about 5 seconds, is cooling down, or belongs to a provider that has reached its stream limit. It spends about 12 seconds in total before giving up. Being at the stream limit does not count against a source's health.
+
+The channel keeps its URL, number and guide. If a backup is already playing for one viewer, others who tune that channel join it. After everyone has left and the stream has closed, the next tune starts from the primary again.
+
+A channel without backups behaves as described in the rest of this page.
 
 ## What happens when a stream stalls
 

@@ -29,6 +29,14 @@ public interface IRefreshTrigger
     bool TriggerBuildOnly();
 
     /// <summary>
+    /// Request a build that must not be lost: when a run is in progress, it starts once that run ends.
+    /// </summary>
+    void QueueBuild() => TriggerBuildOnly();
+
+    /// <summary>As <see cref="QueueBuild"/>, for a full refresh.</summary>
+    void QueueRefresh() => TriggerRefresh();
+
+    /// <summary>
     /// Cancel the currently running refresh/build, if any.
     /// No-op if nothing is running.
     /// </summary>

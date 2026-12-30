@@ -6,7 +6,7 @@
 
 A profile is a named bundle of:
 
-- one or more **linked providers**, each with a priority (used to order refresh work, not to merge or fail over between them — each profile still publishes each linked provider's channels independently),
+- one or more **linked providers**, each with a priority that orders their channels in the profile's one combined lineup. Providers do not fail over to each other automatically; you assign [backup sources](../guides/build-a-lineup.md#add-backup-sources) channel by channel,
 - the **group and channel decisions** (included/excluded/pending, custom groups, numbering ranges) that determine what that profile's snapshot contains,
 - its own **EPG channel mappings**, and
 - its own **refresh schedule override**, if you've set one.

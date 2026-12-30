@@ -424,6 +424,7 @@ builder.Services.AddScoped<XtreamPathCredentialFilter>();
 builder.Services.AddSingleton<XtreamStreamIdCache>();
 builder.Services.AddScoped<ProviderPageService>();
 builder.Services.AddScoped<ChannelMappingPageService>();
+builder.Services.AddScoped<ChannelSourceService>();
 builder.Services.AddScoped<CustomGroupPageService>();
 builder.Services.AddScoped<ChannelListPageService>();
 builder.Services.AddScoped<CatalogPageService>();

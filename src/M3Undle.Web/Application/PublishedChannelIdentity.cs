@@ -13,7 +13,15 @@ public static class PublishedChannelIdentity
 {
     public const string LineupPlacement = "lineup";
 
-    public static string CustomGroupPlacement(string customGroupId) => $"custom:{customGroupId}";
+    public static string CustomGroupPlacement(string customGroupId) => CustomGroupPrefix + customGroupId;
+
+    /// <summary>The custom group a placement refers to; null for the provider-group lineup.</summary>
+    public static string? CustomGroupIdOf(string? placementKey) =>
+        placementKey?.StartsWith(CustomGroupPrefix, StringComparison.Ordinal) == true
+            ? placementKey[CustomGroupPrefix.Length..]
+            : null;
+
+    private const string CustomGroupPrefix = "custom:";
 
     /// <summary>
     /// Replaces the derived keys in <paramref name="entries"/> with the published ones and tracks the

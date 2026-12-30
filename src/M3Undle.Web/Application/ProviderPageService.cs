@@ -329,6 +329,7 @@ public sealed class ProviderPageService(
             return FirstError(validationErrors);
 
         provider.Name = request.Name.Trim();
+        var wasEnabled = provider.Enabled;
         provider.Enabled = request.Enabled;
         provider.TimeoutSeconds = request.TimeoutSeconds;
         provider.MaxConcurrentStreams = request.MaxConcurrentStreams is > 0 ? request.MaxConcurrentStreams : null;
@@ -354,7 +355,7 @@ public sealed class ProviderPageService(
             provider.UserAgent = string.IsNullOrWhiteSpace(request.UserAgent) ? null : request.UserAgent.Trim();
         }
 
-        await ProfileProviderLinks.ApplyAsync(db, providerId, request.AssociateToProfileIds, cancellationToken);
+        var linkChanges = await ProfileProviderLinks.ApplyAsync(db, providerId, request.AssociateToProfileIds, cancellationToken);
 
         try
         {
@@ -365,6 +366,7 @@ public sealed class ProviderPageService(
             return "Provider could not be updated due to a database conflict.";
         }
 
+        ProfileProviderLinks.QueueUpdate(refreshTrigger, wasEnabled, provider.Enabled, linkChanges);
         eventBus.Publish(AppEventKind.ProviderChanged);
         return null;
     }
@@ -502,6 +504,7 @@ public sealed class ProviderPageService(
         await transaction.CommitAsync(cancellationToken);
 
         logger.LogInformation("Provider deleted: {ProviderId} '{Name}'.", providerId, provider.Name);
+        ProfileProviderLinks.QueueUpdate(refreshTrigger, provider.Enabled, isEnabled: false);
         eventBus.Publish(AppEventKind.ProviderChanged);
 
         return null;
@@ -516,12 +519,14 @@ public sealed class ProviderPageService(
         if (provider is null)
             return "Provider not found.";
 
+        var wasEnabled = provider.Enabled;
         provider.Enabled = enabled;
         provider.UpdatedUtc = DateTime.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
 
         using var logScope = logger.BeginScope(new Dictionary<string, object> { ["EventType"] = "Provider" });
         logger.LogInformation("Provider {ProviderId} enabled={Enabled}.", providerId, provider.Enabled);
+        ProfileProviderLinks.QueueUpdate(refreshTrigger, wasEnabled, provider.Enabled);
         eventBus.Publish(AppEventKind.ProviderChanged);
 
         return null;

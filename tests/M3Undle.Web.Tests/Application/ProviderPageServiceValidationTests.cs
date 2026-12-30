@@ -240,6 +240,78 @@ public sealed class ProviderPageServiceValidationTests
         await compactionService.WhenIdleAsync();
     }
 
+    [TestMethod]
+    [DataRow(true, false, "build")]
+    [DataRow(false, true, "refresh")]
+    [DataRow(true, true, "")]
+    public async Task SetProviderEnabledAsync_QueuesTheRunTheLineupNeeds(bool before, bool after, string expected)
+    {
+        await using var fixture = await CreateFixtureAsync();
+        await SeedProviderAsync(fixture, before, []);
+        var trigger = new TestRefreshTrigger(isRefreshing: true);
+
+        await CreateService(fixture.Services, trigger).SetProviderEnabledAsync("provider-1", after, CancellationToken.None);
+
+        Assert.AreEqual(expected, string.Join(",", trigger.Queued));
+    }
+
+    [TestMethod]
+    [DataRow("profile-1", "profile-1,profile-2", "refresh")]
+    [DataRow("profile-1,profile-2", "profile-1", "build")]
+    [DataRow("profile-1,profile-2", "profile-1,profile-2", "")]
+    public async Task UpdateProviderAsync_ProfileLinksChanged_QueuesTheRunTheLineupNeeds(string before, string after, string expected)
+    {
+        await using var fixture = await CreateFixtureAsync();
+        await SeedProviderAsync(fixture, enabled: true, before.Split(','));
+        var trigger = new TestRefreshTrigger();
+
+        var error = await CreateService(fixture.Services, trigger).UpdateProviderAsync("provider-1", new UpdateProviderRequest
+        {
+            Name = "Provider One",
+            PlaylistUrl = "https://example.test/playlist.m3u",
+            Enabled = true,
+            TimeoutSeconds = 120,
+            AssociateToProfileIds = [.. after.Split(',')],
+        }, CancellationToken.None);
+
+        Assert.IsNull(error);
+        Assert.AreEqual(expected, string.Join(",", trigger.Queued));
+        await using var verify = fixture.CreateDbContext();
+        CollectionAssert.AreEquivalent(after.Split(','), await verify.ProfileProviders.Select(x => x.ProfileId).ToListAsync());
+    }
+
+    private static async Task SeedProviderAsync(TestFixture fixture, bool enabled, string[] linkedProfileIds)
+    {
+        await using var db = fixture.CreateDbContext();
+        var now = DateTime.UtcNow;
+        db.Providers.Add(new Provider
+        {
+            ProviderId = "provider-1",
+            Name = "Provider One",
+            Enabled = enabled,
+            PlaylistUrl = "https://example.test/playlist.m3u",
+            TimeoutSeconds = 120,
+            CreatedUtc = now,
+            UpdatedUtc = now,
+        });
+        foreach (var id in new[] { "profile-1", "profile-2" })
+        {
+            db.Profiles.Add(new Profile
+            {
+                ProfileId = id,
+                Name = id,
+                OutputName = id,
+                MergeMode = "replace",
+                Enabled = true,
+                CreatedUtc = now,
+                UpdatedUtc = now,
+            });
+        }
+        foreach (var id in linkedProfileIds)
+            db.ProfileProviders.Add(new ProfileProvider { ProfileId = id, ProviderId = "provider-1", Priority = 1, Enabled = true });
+        await db.SaveChangesAsync();
+    }
+
     private static ProviderPageService CreateService(
         ServiceProvider services,
         IRefreshTrigger? refreshTrigger = null,
@@ -324,6 +396,9 @@ public sealed class ProviderPageServiceValidationTests
             return true;
         }
         public bool TriggerBuildOnly() => true;
+        public List<string> Queued { get; } = [];
+        public void QueueBuild() => Queued.Add("build");
+        public void QueueRefresh() => Queued.Add("refresh");
         public void CancelRefresh() => IsRefreshing = false;
     }
 }

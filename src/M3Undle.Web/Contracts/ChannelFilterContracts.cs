@@ -252,6 +252,9 @@ public sealed class MappedChannelPanelItem
     public string? OutputName { get; set; }
     /// <summary>Set for a custom group's channel, which has no <see cref="FilterId"/>.</summary>
     public string? CustomGroupId { get; set; }
+    /// <summary>The published channel to assign sources to; null until its first build.</summary>
+    public string? ChannelId { get; set; }
+    public int BackupCount { get; set; }
 }
 
 public sealed class WhatsOnThisWeekResponse

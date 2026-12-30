@@ -442,6 +442,10 @@ public sealed class ChannelMappingPageServiceTests
         // The second provider wants the same start number; it takes the next free one.
         CollectionAssert.AreEqual(new int?[] { 150, 151, 152, 153, 154 }, items.Select(x => x.ChannelNumber).ToArray());
         Assert.AreEqual("LA | ABC", items[^1].DisplayName);
+
+        // Both groups are called "USA LOCALS"; each row still opens its own provider's group.
+        Assert.IsTrue(items[..4].All(x => x.FilterId == "filter-1"));
+        Assert.AreEqual("filter-2", items[^1].FilterId);
     }
 
     private static async Task SeedPreviewAsync(TestFixture fixture, int startNumber)

@@ -31,6 +31,8 @@ public sealed class SnapshotRefreshService(
     private readonly Channel<RefreshMode> _triggerChannel = Channel.CreateBounded<RefreshMode>(
         new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
 
+    private readonly Lock _enqueueLock = new();
+
     // Current run CTS — cancelled by CancelRefresh(); null when no run is active
     private volatile CancellationTokenSource? _currentRunCts;
     private volatile bool _cancelledByUser;
@@ -54,7 +56,7 @@ public sealed class SnapshotRefreshService(
         if (_executionGate.CurrentCount == 0)
             return false; // Already running — caller returns 409
 
-        _triggerChannel.Writer.TryWrite(RefreshMode.FetchAndBuild);
+        Enqueue(RefreshMode.FetchAndBuild);
         return true;
     }
 
@@ -63,8 +65,25 @@ public sealed class SnapshotRefreshService(
         if (_executionGate.CurrentCount == 0)
             return false; // Already running — caller returns 409
 
-        _triggerChannel.Writer.TryWrite(RefreshMode.BuildOnly);
+        Enqueue(RefreshMode.BuildOnly);
         return true;
+    }
+
+    public void QueueBuild() => Enqueue(RefreshMode.BuildOnly);
+
+    public void QueueRefresh() => Enqueue(RefreshMode.FetchAndBuild);
+
+    // A refresh also builds, so a build never displaces one that is waiting.
+    private void Enqueue(RefreshMode mode)
+    {
+        lock (_enqueueLock)
+        {
+            if (mode == RefreshMode.BuildOnly
+                && _triggerChannel.Reader.TryPeek(out var waiting) && waiting == RefreshMode.FetchAndBuild)
+                return;
+
+            _triggerChannel.Writer.TryWrite(mode);
+        }
     }
 
     public void CancelRefresh()
@@ -226,7 +245,7 @@ public sealed class SnapshotRefreshService(
                     if (!stoppingToken.IsCancellationRequested)
                     {
                         if (_executionGate.CurrentCount > 0)
-                            _triggerChannel.Writer.TryWrite(RefreshMode.FetchAndBuild);
+                            Enqueue(RefreshMode.FetchAndBuild);
                         else
                             logger.LogDebug("Scheduled refresh trigger skipped — a refresh is already in progress.");
                     }
@@ -325,7 +344,7 @@ public sealed class SnapshotRefreshService(
                 logger.LogInformation(
                     "Startup recovery: last snapshot {LastSnapshot} is stale (threshold: {Threshold}h) — triggering refresh.",
                     lastSnapshotUtc?.ToString("u") ?? "none", thresholdHours);
-                _triggerChannel.Writer.TryWrite(RefreshMode.FetchAndBuild);
+                Enqueue(RefreshMode.FetchAndBuild);
             }
             else
             {

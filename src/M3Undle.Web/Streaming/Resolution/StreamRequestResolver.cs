@@ -66,9 +66,10 @@ public sealed class StreamRequestResolver(ApplicationDbContext db, ILogger<Strea
             : providerChannelId;
 
         // Source order is read on every tune, so a change applies without a rebuild.
-        var assigned = routeMode == StreamRouteMode.SharedLiveSession
+        // The HLS routes wrap the same shared sessions, so they need the same sources.
+        var (channelId, assigned) = routeMode == StreamRouteMode.SharedLiveSession || context.Request.Path.StartsWithSegments("/hls", StringComparison.OrdinalIgnoreCase)
             ? await ReadAssignedSourcesAsync(access.Binding.ActiveProfileId, entry.ChannelId, providerChannelId, ct)
-            : [];
+            : (null, []);
         var hasBackups = assigned.Count > 1;
         // Assigned sources also cover a channel whose own provider channel has been deleted.
         var sources = assigned.Count > 0 ? assigned : [new ProviderChannelLookup(providerId, providerChannelId, streamUrl)];
@@ -97,7 +98,8 @@ public sealed class StreamRequestResolver(ApplicationDbContext db, ILogger<Strea
                 UserAgent: context.Request.Headers.UserAgent.ToString(),
                 RemoteIp: RemoteIpAddressFormatter.Format(context.Connection.RemoteIpAddress),
                 TunerLimit: provider.MaxConcurrentStreams is > 0 ? provider.MaxConcurrentStreams : null,
-                ForceMpegTs: provider.ForceMpegTs));
+                ForceMpegTs: provider.ForceMpegTs,
+                PublishedChannelKey: hasBackups ? $"{access.Binding.ActiveProfileId}:{channelId}" : null));
         }
 
         if (descriptors.Count == 0)
@@ -119,12 +121,13 @@ public sealed class StreamRequestResolver(ApplicationDbContext db, ILogger<Strea
         {
             StreamRouteMode.SharedLiveSession => StreamResolveResult.SuccessShared(entry, descriptor)
                 with { Candidates = hasBackups ? descriptors : null },
-            StreamRouteMode.DirectRelayWithDescriptor => StreamResolveResult.SuccessDirect(entry, descriptor),
+            StreamRouteMode.DirectRelayWithDescriptor => StreamResolveResult.SuccessDirect(entry, descriptor)
+                with { Candidates = hasBackups ? descriptors : null },
             _ => StreamResolveResult.SuccessDirect(entry),
         };
     }
 
-    private async Task<List<ProviderChannelLookup>> ReadAssignedSourcesAsync(
+    private async Task<(string? ChannelId, List<ProviderChannelLookup> Sources)> ReadAssignedSourcesAsync(
         string profileId,
         string? publishedChannelId,
         string providerChannelId,
@@ -141,14 +144,16 @@ public sealed class StreamRequestResolver(ApplicationDbContext db, ILogger<Strea
             .FirstOrDefaultAsync(ct);
 
         if (channelId is null)
-            return [];
+            return (null, []);
 
-        return await db.ChannelSources
+        var sources = await db.ChannelSources
             .AsNoTracking()
             .Where(x => x.ChannelId == channelId && x.Enabled && x.ProviderChannel.Active)
             .OrderBy(x => x.Priority)
             .Select(x => new ProviderChannelLookup(x.ProviderId, x.ProviderChannelId, x.ProviderChannel.StreamUrl))
             .ToListAsync(ct);
+
+        return (channelId, sources);
     }
 
     private async Task<ProviderChannelLookup?> ResolveProviderChannelAsync(ChannelIndexEntry entry, CancellationToken ct)

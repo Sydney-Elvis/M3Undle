@@ -562,6 +562,7 @@ public static class ProviderApiEndpoints
             existing.TimeoutSeconds = request.TimeoutSeconds;
             existing.IncludeVod = request.IncludeVod;
             existing.IncludeSeries = request.IncludeSeries;
+            var wasEnabled = existing.Enabled;
             existing.Enabled = request.Enabled;
             existing.MaxConcurrentStreams = request.MaxConcurrentStreams;
             existing.ForceMpegTs = request.ForceMpegTs;
@@ -573,6 +574,7 @@ public static class ProviderApiEndpoints
             var dto = (await BuildProviderDtosAsync(db, [existing], cancellationToken)).Single();
             using var updateScope = logger.BeginScope(new Dictionary<string, object> { ["EventType"] = "Provider" });
             logger.LogInformation("Provider upserted (updated): {ProviderId} '{Name}'.", existing.ProviderId, existing.Name);
+            ProfileProviderLinks.QueueUpdate(refreshTrigger, wasEnabled, existing.Enabled);
             eventBus.Publish(AppEventKind.ProviderChanged);
 
             return TypedResults.Ok(new UpsertProviderResult { Action = "updated", Provider = dto });
@@ -647,6 +649,7 @@ public static class ProviderApiEndpoints
         string providerId,
         UpdateProviderRequest request,
         ApplicationDbContext db,
+        IRefreshTrigger refreshTrigger,
         AppEventBus eventBus,
         ILogger<ProviderApiLog> logger,
         CancellationToken cancellationToken)
@@ -703,6 +706,7 @@ public static class ProviderApiEndpoints
         }
 
         provider.Name = request.Name.Trim();
+        var wasEnabled = provider.Enabled;
         provider.Enabled = request.Enabled;
         provider.TimeoutSeconds = request.TimeoutSeconds;
         provider.IncludeVod = request.IncludeVod;
@@ -728,7 +732,7 @@ public static class ProviderApiEndpoints
             provider.UserAgent = string.IsNullOrWhiteSpace(request.UserAgent) ? null : request.UserAgent.Trim();
         }
 
-        await ProfileProviderLinks.ApplyAsync(db, providerId, request.AssociateToProfileIds, cancellationToken);
+        var linkChanges = await ProfileProviderLinks.ApplyAsync(db, providerId, request.AssociateToProfileIds, cancellationToken);
 
         try
         {
@@ -743,6 +747,7 @@ public static class ProviderApiEndpoints
 
         using var scope = logger.BeginScope(new Dictionary<string, object> { ["EventType"] = "Provider" });
         logger.LogInformation("Provider updated: {ProviderId} '{Name}'.", providerId, provider.Name);
+        ProfileProviderLinks.QueueUpdate(refreshTrigger, wasEnabled, provider.Enabled, linkChanges);
         eventBus.Publish(AppEventKind.ProviderChanged);
 
         return TypedResults.Ok(dto);
@@ -770,7 +775,7 @@ public static class ProviderApiEndpoints
         var provider = await db.Providers
             .AsNoTracking()
             .Where(x => x.ProviderId == providerId)
-            .Select(x => new { x.ProviderId, x.Name })
+            .Select(x => new { x.ProviderId, x.Name, x.Enabled })
             .SingleOrDefaultAsync(cancellationToken);
         if (provider is null)
         {
@@ -833,6 +838,7 @@ public static class ProviderApiEndpoints
         await transaction.CommitAsync(cancellationToken);
 
         logger.LogInformation("Provider deleted: {ProviderId} '{Name}'.", providerId, provider.Name);
+        ProfileProviderLinks.QueueUpdate(refreshTrigger, provider.Enabled, isEnabled: false);
         eventBus.Publish(AppEventKind.ProviderChanged);
 
         return TypedResults.NoContent();
@@ -854,6 +860,7 @@ public static class ProviderApiEndpoints
         string providerId,
         SetProviderEnabledRequest request,
         ApplicationDbContext db,
+        IRefreshTrigger refreshTrigger,
         AppEventBus eventBus,
         ILogger<ProviderApiLog> logger,
         CancellationToken cancellationToken)
@@ -864,12 +871,14 @@ public static class ProviderApiEndpoints
             return TypedResults.NotFound();
         }
 
+        var wasEnabled = provider.Enabled;
         provider.Enabled = request.Enabled;
         provider.UpdatedUtc = DateTime.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
 
         using var scope = logger.BeginScope(new Dictionary<string, object> { ["EventType"] = "Provider" });
         logger.LogInformation("Provider {ProviderId} enabled={Enabled}.", providerId, provider.Enabled);
+        ProfileProviderLinks.QueueUpdate(refreshTrigger, wasEnabled, provider.Enabled);
         eventBus.Publish(AppEventKind.ProviderChanged);
 
         return TypedResults.Ok(new ProviderEnabledResponse

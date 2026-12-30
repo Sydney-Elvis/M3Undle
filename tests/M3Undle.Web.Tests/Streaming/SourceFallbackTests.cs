@@ -68,6 +68,111 @@ public sealed class SourceFallbackTests
     }
 
     [TestMethod]
+    public async Task Tune_BackupAlreadyPlaying_JoinsItEvenAfterThePrimaryRecovers()
+    {
+        await using var fixture = await Fixture.CreateAsync(SourceBehaviour.Refused, SourceBehaviour.Media);
+        var first = await fixture.TuneAsync();
+        fixture.Strikes.ClearAll();
+        fixture.Upstream.Behaviours[UrlA] = SourceBehaviour.Media;
+
+        var second = await fixture.TuneAsync();
+
+        Assert.AreSame(first.Session, second.Session);
+        CollectionAssert.AreEqual(new[] { UrlA, UrlB }, fixture.Upstream.Requests);
+
+        // Once everyone has left, the next viewer starts from the top again.
+        await first.Session.StopAsync();
+        var third = await fixture.TuneAsync();
+
+        Assert.AreEqual("provider-a", third.Source.ProviderId);
+    }
+
+    [TestMethod]
+    public async Task Tune_BackupInUseByAnotherChannel_StillStartsWithThePrimary()
+    {
+        await using var fixture = await Fixture.CreateAsync(SourceBehaviour.Media, SourceBehaviour.Media);
+        var otherChannel = new StreamSourceDescriptor(
+            "profile-1", "provider-b", "channel-b", UrlB, "Other", "/live/other", null, null);
+        await fixture.Manager.AttachAsync(otherChannel, null, new DefaultHttpContext(), CancellationToken.None);
+
+        var attachment = await fixture.TuneAsync();
+
+        Assert.AreEqual("provider-a", attachment.Source.ProviderId);
+    }
+
+    [TestMethod]
+    public async Task Tune_TwoViewersAtOnceWithPrimaryFailing_ShareOneBackupConnection()
+    {
+        await using var fixture = await Fixture.CreateAsync(SourceBehaviour.Hangs, SourceBehaviour.Media, backupLimit: 1);
+        var firstTune = await fixture.ResolveAsync();
+        var secondTune = await fixture.ResolveAsync();
+
+        var attachments = await Task.WhenAll(fixture.AttachAsync(firstTune), fixture.AttachAsync(secondTune));
+
+        Assert.AreSame(attachments[0].Session, attachments[1].Session);
+        CollectionAssert.AreEqual(new[] { UrlA, UrlB }, fixture.Upstream.Requests);
+
+        // The backup allows one stream, so another of its channels is refused until this one ends.
+        var otherChannel = new StreamSourceDescriptor(
+            "profile-1", "provider-b", "another-channel", UrlB, "Other", "/live/other", null, null, TunerLimit: 1);
+        var refused = await Assert.ThrowsExactlyAsync<StreamAdmissionException>(
+            () => fixture.Manager.AttachAsync(otherChannel, null, new DefaultHttpContext(), CancellationToken.None));
+        Assert.AreEqual(StreamAdmissionFailureKind.ProviderLimit, refused.FailureKind);
+
+        await attachments[0].Session.StopAsync();
+        using var slot = fixture.Manager.ReserveRelaySlot(otherChannel);
+    }
+
+    [TestMethod]
+    public async Task Tune_ViewerLeavesWhileThePrimaryHangs_DoesNotOpenTheBackup()
+    {
+        await using var fixture = await Fixture.CreateAsync(SourceBehaviour.Hangs, SourceBehaviour.Media);
+        var resolved = await fixture.ResolveAsync();
+        using var viewer = new CancellationTokenSource();
+
+        var tune = fixture.AttachAsync(resolved, viewer.Token);
+        await WaitUntilAsync(() => fixture.Upstream.Requests.Count == 1);
+        await viewer.CancelAsync();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => tune);
+        await WaitUntilAsync(() => !fixture.Manager.TryGet(new ChannelSessionKey("provider-a", "channel-a"), out _));
+        CollectionAssert.AreEqual(new[] { UrlA }, fixture.Upstream.Requests);
+    }
+
+    [TestMethod]
+    public async Task Tune_FallsBack_RecordsWhyWithoutTheProviderUrl()
+    {
+        await using var fixture = await Fixture.CreateAsync(SourceBehaviour.NotFound, SourceBehaviour.Media);
+
+        await fixture.TuneAsync();
+
+        var events = fixture.Diagnostics.Query();
+        var skipped = events.Single(x => x.Kind == StreamDiagnosticEventKind.SourceSkipped);
+        Assert.AreEqual("provider-a", skipped.ProviderId);
+        Assert.AreEqual("Source skipped: UpstreamNotFound (HTTP 404).", skipped.Message);
+        Assert.AreEqual("provider-b", events.Single(x => x.Kind == StreamDiagnosticEventKind.BackupSourceSelected).ProviderId);
+        Assert.IsFalse(events.Any(x => x.Message?.Contains("example.invalid") == true));
+    }
+
+    [TestMethod]
+    public async Task GeneratedHls_PrimaryFailsToStart_ReadsFromTheBackupAndJoinsItsViewers()
+    {
+        await using var fixture = await Fixture.CreateAsync(SourceBehaviour.Hangs, SourceBehaviour.Media);
+        var resolved = await fixture.ResolveAsync("/hls/key-live/index.m3u8");
+        Assert.IsNotNull(resolved.Candidates);
+
+        using var hls = await fixture.Manager.StartForGeneratedHlsAsync(resolved.Candidates, CancellationToken.None);
+        fixture.Strikes.ClearAll();
+        using var nextManifestRequest = await fixture.Manager.StartForGeneratedHlsAsync(resolved.Candidates, CancellationToken.None);
+        var viewer = await fixture.TuneAsync();
+
+        Assert.AreEqual("provider-b", hls.Source.ProviderId);
+        Assert.AreSame(hls.Session, nextManifestRequest.Session);
+        Assert.AreSame(hls.Session, viewer.Session);
+        CollectionAssert.AreEqual(new[] { UrlA, UrlB }, fixture.Upstream.Requests);
+    }
+
+    [TestMethod]
     public async Task Tune_PrimaryProviderAtCapacity_UsesBackupWithoutHealthPenalty()
     {
         await using var fixture = await Fixture.CreateAsync(SourceBehaviour.Media, SourceBehaviour.Media, primaryLimit: 1);
@@ -151,6 +256,8 @@ public sealed class SourceFallbackTests
 
     private sealed class FakeUpstream(Dictionary<string, SourceBehaviour> behaviours) : HttpMessageHandler, IHttpClientFactory
     {
+        public Dictionary<string, SourceBehaviour> Behaviours { get; } = behaviours;
+
         private readonly List<string> _requests = [];
         private int _openResponses;
 
@@ -169,7 +276,7 @@ public sealed class SourceFallbackTests
             lock (_requests)
                 _requests.Add(url);
 
-            switch (behaviours[url])
+            switch (Behaviours[url])
             {
                 case SourceBehaviour.NotFound:
                     return new HttpResponseMessage(HttpStatusCode.NotFound);
@@ -234,10 +341,12 @@ public sealed class SourceFallbackTests
 
         public required UpstreamFailureStrikeStore Strikes { get; init; }
 
-        public async Task<StreamResolveResult> ResolveAsync()
+        public required StreamingDiagnosticsStore Diagnostics { get; init; }
+
+        public async Task<StreamResolveResult> ResolveAsync(string path = "/live/key-live")
         {
             var context = new DefaultHttpContext();
-            context.Request.Path = "/live/key-live";
+            context.Request.Path = path;
             context.SetResolvedClientAccess(new ResolvedClientAccess(
                 new AccessCredential("cred-1", "user", "hash", true, AccessCredentialAuthType.UsernamePassword),
                 new AccessBinding("cred-1", "profile-1", ["profile-1"], "hdhr-main"),
@@ -252,9 +361,11 @@ public sealed class SourceFallbackTests
         {
             var resolved = await ResolveAsync();
             Assert.IsTrue(resolved.IsSuccess, resolved.FailureMessage);
-            return await Manager.AttachAsync(
-                resolved.SourceDescriptor!, resolved.Candidates, new DefaultHttpContext(), CancellationToken.None);
+            return await AttachAsync(resolved);
         }
+
+        public Task<SourceAttachment> AttachAsync(StreamResolveResult resolved, CancellationToken ct = default)
+            => Manager.AttachAsync(resolved.SourceDescriptor!, resolved.Candidates, new DefaultHttpContext(), ct);
 
         public static async Task<Fixture> CreateAsync(
             SourceBehaviour primary,
@@ -262,7 +373,8 @@ public sealed class SourceFallbackTests
             bool assignBackup = true,
             bool primaryEnabled = true,
             int? primaryLimit = null,
-            bool primaryDeleted = false)
+            bool primaryDeleted = false,
+            int? backupLimit = null)
         {
             var directory = Path.Combine(Path.GetTempPath(), "m3undle-source-fallback-tests", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(directory);
@@ -285,7 +397,7 @@ public sealed class SourceFallbackTests
             foreach (var (id, url, enabled, limit, priority) in new[]
                      {
                          ("a", UrlA, primaryEnabled, primaryLimit, 1),
-                         ("b", UrlB, true, (int?)null, 2),
+                         ("b", UrlB, true, backupLimit, 2),
                      })
             {
                 db.Providers.Add(new Provider
@@ -362,6 +474,7 @@ public sealed class SourceFallbackTests
                 Options.Create(new GeneratedHlsOptions { FfmpegPath = string.Empty }),
                 Options.Create(new CleanRelayOptions()),
                 NullLogger<UpstreamStreamConnector>.Instance);
+            var diagnostics = new StreamingDiagnosticsStore(Options.Create(new StreamProxyOptions()));
             var manager = new ChannelSessionManager(
                 Options.Create(new BufferOptions()),
                 Options.Create(new StreamProxyOptions { StreamingEnabled = true, IdleGrace = TimeSpan.FromSeconds(5) }),
@@ -370,7 +483,7 @@ public sealed class SourceFallbackTests
                 strikes,
                 new StreamAdmissionBackoffStore(),
                 new StreamingRegistry(Options.Create(new StreamProxyOptions())),
-                new StreamingDiagnosticsStore(Options.Create(new StreamProxyOptions())),
+                diagnostics,
                 NoopStreamChannelHealthEventRecorder.Instance,
                 health,
                 new NullEventService(),
@@ -382,7 +495,7 @@ public sealed class SourceFallbackTests
                     TotalTimeout = TimeSpan.FromSeconds(3),
                 }));
 
-            return new Fixture(connection, services, db, directory) { Upstream = upstream, Manager = manager, Strikes = strikes };
+            return new Fixture(connection, services, db, directory) { Upstream = upstream, Manager = manager, Strikes = strikes, Diagnostics = diagnostics };
         }
 
         public async ValueTask DisposeAsync()

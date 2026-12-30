@@ -1,0 +1,77 @@
+using M3Undle.Web.Streaming.Resolution;
+using M3Undle.Web.Streaming.Sessions;
+
+namespace M3Undle.Web.Streaming.GeneratedHls;
+
+/// <summary>Opens a generated HLS session for a resolved channel, reading through its shared session.</summary>
+public static class GeneratedHlsStarter
+{
+    /// <summary>
+    /// Returns null when HLS could not be started. When every source of a channel with backups failed,
+    /// Retry-After is already set on the response.
+    /// </summary>
+    public static async Task<GeneratedHlsSessionHandle?> StartAsync(
+        HttpContext context,
+        StreamResolveResult resolved,
+        bool useSharedSession,
+        ChannelSessionManager channelSessionManager,
+        GeneratedHlsSessionManager generatedHlsSessionManager,
+        string requestedRoute,
+        CancellationToken ct,
+        bool upgradedFromTs = false)
+    {
+        var source = resolved.SourceDescriptor!;
+        ChannelStreamSession? parentSession;
+        HlsSource? started = null;
+
+        if (resolved.Candidates is { } candidates)
+        {
+            if (!generatedHlsSessionManager.IsEffectivelyEnabled)
+                return null;
+
+            try
+            {
+                started = await channelSessionManager.StartForGeneratedHlsAsync(candidates, ct);
+            }
+            catch (StreamAdmissionException ex)
+            {
+                // No direct connection here: that would bypass the provider limit or cooldown that refused it.
+                if (ex.RetryAfterSeconds is { } retryAfter)
+                    context.Response.Headers.RetryAfter = retryAfter.ToString();
+                return null;
+            }
+
+            source = started.Source;
+            parentSession = started.Session;
+        }
+        else
+        {
+            parentSession = await channelSessionManager.TryGetOrCreateForGeneratedHlsAsync(source, useSharedSession, ct);
+        }
+
+        using (started)
+        {
+            var streamUrl = source.StreamUrl;
+            string? relaySecret = null;
+            if (parentSession is not null)
+            {
+                var key = source.SessionKey;
+                streamUrl =
+                    $"http://127.0.0.1:{context.Connection.LocalPort}/internal/relay/{Uri.EscapeDataString(key.ProviderId)}/{Uri.EscapeDataString(key.ProviderChannelId)}.ts";
+                relaySecret = context.RequestServices.GetRequiredService<InternalRelaySecretService>().Secret;
+            }
+
+            return await generatedHlsSessionManager.CreateSessionAsync(
+                new GeneratedHlsSessionRequest(
+                    StreamUrl: streamUrl,
+                    DisplayName: source.DisplayName,
+                    ProviderId: relaySecret is null ? source.ProviderId : null,
+                    AdmissionKey: source.SessionKey,
+                    InternalRelaySecret: relaySecret,
+                    ParentStreamSessionId: parentSession?.SessionId,
+                    RequestedRoute: requestedRoute,
+                    UpgradedFromTs: upgradedFromTs),
+                ct);
+        }
+    }
+}

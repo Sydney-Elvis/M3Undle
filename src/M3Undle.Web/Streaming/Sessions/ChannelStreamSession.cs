@@ -261,6 +261,29 @@ public sealed class ChannelStreamSession : IAsyncDisposable
         }
     }
 
+    // Starts the session for a consumer that attaches later, keeping it open until disposed.
+    public async Task<IDisposable> StartAndRetainAsync(CancellationToken requestCt)
+    {
+        BeginSubscriberAttach();
+        try
+        {
+            if (!IsAcceptingSubscribers)
+                throw new OperationCanceledException(_sessionCts.Token);
+
+            EnsureStarted();
+            await _headersReadyTcs.Task.WaitAsync(requestCt);
+
+            if (!IsAcceptingSubscribers)
+                throw new OperationCanceledException(_sessionCts.Token);
+
+            return RetainExternalActivity();
+        }
+        finally
+        {
+            EndSubscriberAttach();
+        }
+    }
+
     public IDisposable RetainExternalActivity()
     {
         lock (_gate)

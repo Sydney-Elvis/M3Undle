@@ -716,8 +716,8 @@ Several schema fields and tables are present for forward-compatibility but are n
 - **Future:** Group inclusion, channel numbering, and DVR stability features.
 
 ### `channel_sources`
-- **Current:** Schema present, not populated.
-- **Future:** Maps canonical channels to one or more provider stream candidates. Foundation for later source-selection behavior if needed.
+- **Current:** Holds the ordered sources of a published channel that has at least one backup, primary included. A channel with no rows plays from its origin provider channel. Read at each tune.
+- **Future:** Switching source during playback.
 
 ### `channel_match_rules`
 - **Current:** Schema present, not populated.

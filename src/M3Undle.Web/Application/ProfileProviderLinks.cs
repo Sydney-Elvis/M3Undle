@@ -10,7 +10,22 @@ namespace M3Undle.Web.Application;
 /// </summary>
 public static class ProfileProviderLinks
 {
-    public static async Task ApplyAsync(
+    /// <summary>Which bindings a call to <see cref="ApplyAsync"/> changed.</summary>
+    public readonly record struct Changes(bool Added, bool Removed);
+
+    /// <summary>
+    /// Brings published lineups in line with an edited provider. Newly linked or enabled providers need a
+    /// fetch, because group choices are set up while syncing; a provider that leaves only needs a build.
+    /// </summary>
+    public static void QueueUpdate(IRefreshTrigger trigger, bool wasEnabled, bool isEnabled, Changes links = default)
+    {
+        if (isEnabled && (!wasEnabled || links.Added))
+            trigger.QueueRefresh();
+        else if (wasEnabled && (!isEnabled || links.Removed))
+            trigger.QueueBuild();
+    }
+
+    public static async Task<Changes> ApplyAsync(
         ApplicationDbContext db,
         string providerId,
         IReadOnlyList<string>? profileIdsInput,
@@ -25,7 +40,8 @@ public static class ProfileProviderLinks
             .Where(x => x.ProviderId == providerId)
             .ToListAsync(cancellationToken);
 
-        db.ProfileProviders.RemoveRange(existing.Where(x => !profileIds.Contains(x.ProfileId)));
+        var removed = existing.Where(x => !profileIds.Contains(x.ProfileId)).ToList();
+        db.ProfileProviders.RemoveRange(removed);
 
         foreach (var link in existing.Where(x => profileIds.Contains(x.ProfileId)))
             link.Enabled = true;
@@ -45,5 +61,7 @@ public static class ProfileProviderLinks
                 Enabled = true,
             });
         }
+
+        return new Changes(Added: profileIds.Count > 0, Removed: removed.Count > 0);
     }
 }
