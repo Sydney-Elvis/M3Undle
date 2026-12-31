@@ -55,7 +55,7 @@ internal sealed class XtreamPathCredentialFilter(
                 return Results.Problem("No active profile is available for endpoint delivery.", statusCode: StatusCodes.Status503ServiceUnavailable);
 
             var fallback = new AccessCredential(
-                Id: "endpoint-auth-disabled",
+                Id: AccessCredential.AnonymousId,
                 Username: "anonymous",
                 PasswordHash: string.Empty,
                 Enabled: true,
@@ -69,7 +69,7 @@ internal sealed class XtreamPathCredentialFilter(
         }
         else
         {
-            var credential = await credentialValidator.ValidateAsync(username, password, http.RequestAborted);
+            var credential = await credentialValidator.ValidateAsync(username, password, LoginUse.From(http), http.RequestAborted);
             if (credential is null)
             {
                 logger.LogWarning(

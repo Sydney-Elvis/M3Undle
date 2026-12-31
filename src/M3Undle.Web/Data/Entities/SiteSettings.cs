@@ -40,6 +40,9 @@ public sealed class SiteSettings
     public string? ObservabilityMetricsLocalAllowedCidrs { get; set; }
 
     public bool XtreamCompatibilityEnabled { get; set; } = true;
+
+    /// <summary>Streams at the same time for a login without its own limit. 0 is unlimited.</summary>
+    public int LoginMaxStreams { get; set; }
     public string? HdhrAllowedNetworks { get; set; }
 
     // Portable backup schedule — disabled by default until an operator opts in (see

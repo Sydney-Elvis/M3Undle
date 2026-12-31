@@ -213,26 +213,20 @@
 
                 <MudDivider Class="my-5" />
 
-                @* Endpoint Credentials *@
+                @* Playback logins *@
                 <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-1">
-                    <MudText Typo="Typo.subtitle1">Endpoint Credentials</MudText>
+                    <MudText Typo="Typo.subtitle1">Playback Logins</MudText>
                     @if (!_loadingEndpointSettings)
                     {
-                        @if (_endpointHasCredential)
-                        {
-                            <MudChip T="string" Size="Size.Small" Color="Color.Success">Configured</MudChip>
-                        }
-                        else
-                        {
-                            <MudChip T="string" Size="Size.Small" Color="Color.Warning">Not configured</MudChip>
-                        }
+                        <StatusChip Label="@(_loginCount == 0 ? "No logins" : _loginCount == 1 ? "1 login" : $"{_loginCount} logins")"
+                                    Color="@(_loginCount == 0 ? Color.Warning : Color.Success)" />
                     }
                 </MudStack>
-                <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-4">
-                    One credential covers all media endpoints: M3U, XMLTV, streams, and Xtream-compatible
-                    players (TiviMate, IPTV Smarters). Leave enforcement disabled only if M3Undle is not
-                    reachable outside your home network.
+                <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-2">
+                    TVs and apps sign in to playlists, the guide and streams with a login, and it decides which profile they get.
+                    Turn the requirement off only if M3Undle is not reachable outside your home network.
                 </MudText>
+                <MudButton Variant="Variant.Text" Size="Size.Small" EndIcon="@Icons.Material.Filled.ArrowForward" Href="logins" Class="mb-3">Manage Logins</MudButton>
 
                 @if (_loadingEndpointSettings)
                 {
@@ -240,62 +234,16 @@
                 }
                 else
                 {
-                    <MudGrid Spacing="2" Class="mb-3">
-                        <MudItem xs="12" sm="6">
-                            <MudTextField @bind-Value="_endpointUsername"
-                                          Label="Username"
-                                          Variant="Variant.Outlined" Margin="Margin.Dense"
-                                          FullWidth="true"
-                                          Placeholder="iptv-client"
-                                          Required="_endpointEnabled" />
-                        </MudItem>
-                        <MudItem xs="12" sm="6">
-                            <MudTextField @bind-Value="_endpointPassword"
-                                          Label="Password"
-                                          Variant="Variant.Outlined" Margin="Margin.Dense"
-                                          FullWidth="true"
-                                          Placeholder="Leave blank to keep existing"
-                                          InputType="InputType.Password"
-                                          HelperText="Stored as a password hash — the plaintext is never saved." />
-                        </MudItem>
-                    </MudGrid>
-
-                    @* Xtream connection block — shown when enforcement is on, credential is set, and Xtream protocol is on *@
-                    @if (_endpointEnabled && _endpointHasCredential && _xtreamEnabled)
-                    {
-                        <MudPaper Outlined="true" Class="pa-3 mb-3" Style="max-width:420px;">
-                            <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mb-2">Xtream connection details</MudText>
-                            <MudStack Spacing="1">
-                                <MudStack Row="true" Spacing="1">
-                                    <MudText Typo="Typo.caption" Color="Color.Secondary" Style="min-width:80px;">Server</MudText>
-                                    <MudText Typo="Typo.caption" Style="font-family:monospace; word-break:break-all;">@Nav.BaseUri.TrimEnd('/')</MudText>
-                                </MudStack>
-                                <MudStack Row="true" Spacing="1">
-                                    <MudText Typo="Typo.caption" Color="Color.Secondary" Style="min-width:80px;">Username</MudText>
-                                    <MudText Typo="Typo.caption" Style="font-family:monospace;">@_endpointUsername</MudText>
-                                </MudStack>
-                                <MudStack Row="true" Spacing="1">
-                                    <MudText Typo="Typo.caption" Color="Color.Secondary" Style="min-width:80px;">Password</MudText>
-                                    <MudText Typo="Typo.caption" Color="Color.Secondary">●●●● (set)</MudText>
-                                </MudStack>
-                            </MudStack>
-                        </MudPaper>
-                    }
-
-                    @if (!string.IsNullOrWhiteSpace(_activeProfileId))
-                    {
-                        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mb-3">
-                            Bound to profile: @(_activeProfileName ?? _activeProfileId)
-                        </MudText>
-                    }
-
-                    <MudSwitch T="bool" Label="Enable credential enforcement" @bind-Value="_endpointEnabled"
+                    <MudSwitch T="bool" Label="Require a login for playback" @bind-Value="_endpointEnabled"
                                Class="mb-1" Color="Color.Primary" />
                     <div class="mb-4">
                         <MudText Typo="Typo.caption" Color="Color.Secondary">
-                            When enabled, M3U, XMLTV, stream, and Xtream endpoints require the credential above.
+                            When off, every device gets the active profile, whatever it signs in with.
                         </MudText>
                     </div>
+                    <MudNumericField T="int" @bind-Value="_defaultMaxStreams" Label="Default streams per login" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                     Min="0" Max="LoginService.MaxStreamLimit" Style="max-width:320px;" Class="mb-4"
+                                     HelperText="How many devices can play at the same time with one login. 0 is unlimited. A login can have its own limit." />
 
                     @* Advanced *@
                     <div class="mb-1">
@@ -325,7 +273,7 @@
                                        Color="Color.Primary" Class="mb-1" />
                             <MudText Typo="Typo.caption" Color="Color.Secondary">
                                 Disable only if you have no Xtream-compatible clients. When disabled, all Xtream
-                                routes return 404 regardless of credential state.
+                                routes return 404 whatever login is used.
                             </MudText>
                         </div>
                     </MudCollapse>
@@ -1412,13 +1360,10 @@
     private bool _savingEndpointSettings;
 
     private bool _endpointEnabled;
-    private bool _endpointHasCredential;
+    private int _loginCount;
+    private int _defaultMaxStreams;
     private bool _xtreamEnabled = true;
-    private string _endpointUsername = string.Empty;
-    private string _endpointPassword = string.Empty;
     private string _virtualTunerId = "hdhr-main";
-    private string? _activeProfileId;
-    private string? _activeProfileName;
     private List<ProfileListItemDto> _profiles = [];
     private string? _endpointError;
     private string? _endpointSuccess;
@@ -1740,19 +1685,8 @@
         {
             var data = await ProviderPageService.GetPageDataAsync(CancellationToken.None);
             _profiles = data.Profiles;
-            ResolveActiveProfileName();
         }
         catch { }
-    }
-
-    private void ResolveActiveProfileName()
-    {
-        if (string.IsNullOrWhiteSpace(_activeProfileId))
-        {
-            _activeProfileName = null;
-            return;
-        }
-        _activeProfileName = _profiles.FirstOrDefault(p => p.ProfileId == _activeProfileId)?.Name;
     }
 
     private async Task LoadRefreshScheduleAsync()
@@ -1820,10 +1754,9 @@
         {
             var settings = await EndpointSecurity.GetSettingsAsync(CancellationToken.None);
             _endpointEnabled = settings.Enabled;
-            _endpointUsername = settings.Username ?? string.Empty;
-            _endpointHasCredential = settings.HasCredential;
+            _loginCount = settings.LoginCount;
+            _defaultMaxStreams = settings.DefaultMaxStreams;
             _xtreamEnabled = settings.XtreamCompatibilityEnabled;
-            _activeProfileId = settings.ActiveProfileId;
             _virtualTunerId = string.IsNullOrWhiteSpace(settings.VirtualTunerId) ? "hdhr-main" : settings.VirtualTunerId;
         }
         catch (Exception ex)
@@ -1931,11 +1864,12 @@
         {
             var result = await EndpointSecurity.UpdateAsync(new UpdateEndpointSecurityCommand(
                 Enabled: _endpointEnabled,
-                Username: string.IsNullOrWhiteSpace(_endpointUsername) ? null : _endpointUsername.Trim(),
-                Password: string.IsNullOrWhiteSpace(_endpointPassword) ? null : _endpointPassword,
-                ActiveProfileId: _activeProfileId,
+                Username: null,
+                Password: null,
+                ActiveProfileId: null,
                 VirtualTunerId: string.IsNullOrWhiteSpace(_virtualTunerId) ? "hdhr-main" : _virtualTunerId.Trim(),
-                XtreamCompatibilityEnabled: _xtreamEnabled), CancellationToken.None);
+                XtreamCompatibilityEnabled: _xtreamEnabled,
+                DefaultMaxStreams: _defaultMaxStreams), CancellationToken.None);
 
             if (!result.Succeeded)
             {
@@ -1944,13 +1878,11 @@
             }
 
             _endpointEnabled = result.Settings.Enabled;
-            _endpointUsername = result.Settings.Username ?? string.Empty;
-            _endpointHasCredential = result.Settings.HasCredential;
+            _loginCount = result.Settings.LoginCount;
+            _defaultMaxStreams = result.Settings.DefaultMaxStreams;
             _xtreamEnabled = result.Settings.XtreamCompatibilityEnabled;
-            _activeProfileId = result.Settings.ActiveProfileId;
             _virtualTunerId = string.IsNullOrWhiteSpace(result.Settings.VirtualTunerId) ? "hdhr-main" : result.Settings.VirtualTunerId;
-            _endpointPassword = string.Empty;
-            _endpointSuccess = "Endpoint credentials saved.";
+            _endpointSuccess = "Playback settings saved.";
         }
         catch (Exception ex)
         {

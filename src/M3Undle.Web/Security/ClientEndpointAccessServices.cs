@@ -4,7 +4,7 @@ namespace M3Undle.Web.Security;
 
 public interface ICredentialValidator
 {
-    ValueTask<AccessCredential?> ValidateAsync(string username, string password, CancellationToken cancellationToken);
+    ValueTask<AccessCredential?> ValidateAsync(string username, string password, LoginUse from, CancellationToken cancellationToken);
 }
 
 public interface IProfileResolver

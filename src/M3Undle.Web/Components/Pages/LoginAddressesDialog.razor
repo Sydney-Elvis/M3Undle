@@ -1,0 +1,14 @@
+<MudDialog>
+    <DialogContent>
+        <LoginAddresses Username="@Username" />
+    </DialogContent>
+    <DialogActions>
+        <MudSpacer />
+        <MudButton Variant="Variant.Text" OnClick="@(() => MudDialog.Close())">Close</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter, EditorRequired] public string Username { get; set; } = string.Empty;
+}

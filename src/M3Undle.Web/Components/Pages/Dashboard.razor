@@ -480,6 +480,33 @@
             else
             {
                 <MudStack Spacing="4">
+                    @if (NeedsLogin)
+                    {
+                        var logins = SelectedLogins;
+                        @if (logins.Count == 0)
+                        {
+                            <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true">
+                                Devices need a login to get this profile, and it has none. <MudLink Href="logins">Create one under Logins</MudLink>
+                            </MudAlert>
+                        }
+                        else
+                        {
+                            @if (_endpointSecuritySettings is { Enabled: false })
+                            {
+                                <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true">
+                                    Logins are not required yet, so devices still get the active profile. <MudLink Href="logins">Require them under Logins</MudLink>
+                                </MudAlert>
+                            }
+                            <LoginAddresses Username="@logins[0].Username" ShowXtream="@(_endpointSecuritySettings?.XtreamCompatibilityEnabled != false)" />
+                            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                These are for the login @logins[0].Name.
+                                @if (logins.Count > 1) { <text>@(logins.Count - 1) more can open this profile.</text> }
+                                <MudLink Href="logins" Typo="Typo.caption">All logins</MudLink>
+                            </MudText>
+                        }
+                    }
+                    else
+                    {
                     <div>
                         <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mb-1">M3U Playlist</MudText>
                         <EndpointCopyRow DefaultUrl="@SelectedM3uUrl" ExtraVariants="@GetUrlVariants(SelectedM3uUrl)" />
@@ -514,13 +541,6 @@
                     {
                         <MudText Typo="Typo.caption" Color="Color.Secondary">Disabled</MudText>
                     }
-                    else if (_endpointSecuritySettings.Enabled && !_endpointSecuritySettings.HasCredential)
-                    {
-                        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
-                            <MudText Typo="Typo.caption" Color="Color.Warning">No credential configured.</MudText>
-                            <MudLink Href="settings?section=security" Typo="Typo.caption">Configure →</MudLink>
-                        </MudStack>
-                    }
                     else
                     {
                         <MudStack Spacing="2">
@@ -528,16 +548,10 @@
                                 <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mb-1">Server</MudText>
                                 <EndpointCopyRow DefaultUrl="@XtreamServerUrl" ExtraVariants="@GetXtreamServerUrlVariants()" />
                             </div>
-                            @if (_endpointSecuritySettings.Username is not null)
-                            {
-                                <MudStack Row="true" Spacing="1" Wrap="Wrap.Wrap">
-                                    <MudText Typo="Typo.caption" Color="Color.Secondary" Style="min-width:110px;">Username</MudText>
-                                    <MudText Typo="Typo.caption">@_endpointSecuritySettings.Username</MudText>
-                                </MudStack>
-                            }
                         </MudStack>
                     }
                     </div>
+                    }
 
                     @* HDHomeRun section *@
                     <MudDivider />
@@ -619,11 +633,7 @@
     {
         get
         {
-            var profile = SelectedProfileSummary;
-            var baseUri = Nav.BaseUri.TrimEnd('/');
-            if (profile is null || profile.IsActive)
-                return $"{baseUri}/m3u/m3undle.m3u";
-            return $"{baseUri}/m3u/m3undle.m3u?profile={Uri.EscapeDataString(profile.DisplayName)}";
+            return $"{Nav.BaseUri.TrimEnd('/')}/m3u/m3undle.m3u";
         }
     }
 
@@ -631,13 +641,16 @@
     {
         get
         {
-            var profile = SelectedProfileSummary;
-            var baseUri = Nav.BaseUri.TrimEnd('/');
-            if (profile is null || profile.IsActive)
-                return $"{baseUri}/xmltv/m3undle.xml";
-            return $"{baseUri}/xmltv/m3undle.xml?profile={Uri.EscapeDataString(profile.DisplayName)}";
+            return $"{Nav.BaseUri.TrimEnd('/')}/xmltv/m3undle.xml";
         }
     }
+
+    // A device without a login gets the active profile. Every other profile is only reachable with one.
+    private bool NeedsLogin => _endpointSecuritySettings is { Enabled: true } || SelectedProfileSummary is { IsActive: false };
+
+    private List<LoginDto> SelectedLogins => SelectedProfileSummary is { } profile
+        ? _logins.Where(x => x.Enabled && (x.ProfileId == profile.ProfileId || (x.ProfileId is null && profile.IsActive))).ToList()
+        : [];
 
     private string XtreamServerUrl => Nav.BaseUri.TrimEnd('/');
 
@@ -697,6 +710,7 @@
     private HdHomeRunDeviceDescriptor? _hdhrDescriptor;
     private HdHomeRunRuntimeSnapshot? _hdhrRuntimeSnapshot;
     private EndpointSecuritySettings? _endpointSecuritySettings;
+    private List<LoginDto> _logins = [];
 
     private readonly CancellationTokenSource _cts = new();
     private IDisposable? _eventSubscription;
@@ -777,6 +791,7 @@
             var ct = _cts.Token;
             await using var scope = ScopeFactory.CreateAsyncScope();
             var svc = scope.ServiceProvider.GetRequiredService<IEndpointSecurityService>();
+            _logins = await scope.ServiceProvider.GetRequiredService<LoginService>().ListAsync(ct);
             _endpointSecuritySettings = await svc.GetSettingsAsync(ct);
             await InvokeAsync(StateHasChanged);
         }

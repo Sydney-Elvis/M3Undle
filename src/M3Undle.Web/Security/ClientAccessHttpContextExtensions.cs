@@ -18,6 +18,12 @@ public static class ClientAccessHttpContextExtensions
         throw new InvalidOperationException("Resolved client access context was not found on this request.");
     }
 
+    /// <summary>The login this request was made with, or null when no login is required.</summary>
+    public static LoginRef? GetLogin(this HttpContext context)
+        => context.Items.TryGetValue(ItemKey, out var value) && value is ResolvedClientAccess { Credential: { Id: not AccessCredential.AnonymousId } login }
+            ? new LoginRef(login.Id, login.DisplayName ?? login.Username)
+            : null;
+
     public static string ApplyClientAccessQuery(this string url, HttpContext context)
     {
         if (!context.Items.TryGetValue(ItemKey, out var value) || value is not ResolvedClientAccess access)

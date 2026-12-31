@@ -150,6 +150,7 @@ public sealed record SettingsSiteSettings
     public bool ObservabilityMetricsEnableChannelLabels { get; init; }
     public string? ObservabilityMetricsLocalAllowedCidrs { get; init; }
     public bool XtreamCompatibilityEnabled { get; init; }
+    public int LoginMaxStreams { get; init; }
 }
 
 public sealed record SettingsProvider
@@ -183,6 +184,10 @@ public sealed record SettingsProfile
     public required string MergeMode { get; init; }
     public string? RefreshScheduleKindOverride { get; init; }
     public bool? RefreshStartupCatchupOverride { get; init; }
+
+    /// <summary>Absent in older archives, which had everything. The picked categories are not part of a settings backup.</summary>
+    public string MoviesMode { get; init; } = CatalogModes.All;
+    public string SeriesMode { get; init; } = CatalogModes.All;
 }
 
 public sealed record SettingsProfileProvider

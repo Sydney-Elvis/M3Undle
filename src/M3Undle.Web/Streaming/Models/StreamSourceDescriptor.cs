@@ -16,7 +16,9 @@ public sealed record StreamSourceDescriptor(
     TimeSpan? StartupBudget = null,
     // The published channel this source plays, set only when it has backups. Viewers of one
     // channel share whichever source is playing, while limits still count per provider.
-    string? PublishedChannelKey = null)
+    string? PublishedChannelKey = null,
+    // The name of the login that asked for it, or null when none is required.
+    string? Login = null)
 {
     public ChannelSessionKey SessionKey => new(ProviderId, ProviderChannelId);
 }

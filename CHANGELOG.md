@@ -8,6 +8,11 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 
 ### Added
 
+- **A login for each TV or app.** Create them on the new **Logins** page. Each login opens one profile, so devices can have different channels at the same time. A login can be disabled on its own, shows when it was last used, and gives you the addresses to enter on the device. Logins only take effect while they are required, which is still off by default
+- **A stream limit for each login**, so a shared password can't use up all your streams. Set it on the login, or set a default for every login under Settings, Security. 0 is unlimited, and that is the default. A device over the limit is refused and the ones already playing go on. Xtream apps are told the login's limit
+- **The Logins page shows who is watching**: what each login is playing, on which app and address, the last stream it was refused, and where it was last used. The Streams page shows the login of each client
+- **Repeated wrong playback passwords are slowed down**, for that address and login only. A device that has signed in before keeps working
+- **Movies and series can be chosen for each profile**, on the Profile page: all categories, only the ones you pick, or none. A category the provider adds later stays out of a picked list until you pick it. This follows the provider's own categories, so it is not a parental control
 - **Shared groups.** Build a group of channels once, on the new **Shared Groups** page, and use it in any profile. A group has a name for you and a display name for viewers, so two profiles can both show "News" with different channels. It can hold channels from every provider, with their own numbers, names and backups, and can add new channels from linked provider groups. A profile leaves out channels from providers it doesn't use. Changing a group updates only the profiles that use it
 - **Save as shared group**, in a group's settings in Channel Mapping, turns a mapped or custom group into a shared one. The profile's numbers and stream URLs stay the same
 - **Groups can be put in order** by dragging them on the Profile page, and channels by dragging them in a shared group. This is the order Xtream and M3U players show. Channel numbers don't change
@@ -38,9 +43,16 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 
 - A live channel's stream URL is now kept once published, so a provider changing its address, credentials or a channel name, or a backup taking the channel over, no longer changes the URL your clients use. Renaming an output group keeps it too. A provider renaming one of its own groups still creates new channels
 - A change to a published channel's name, logo, group, guide ID or provider address is now published even when no channel was added, removed or renumbered
+- The Dashboard no longer shows `?profile=` addresses for profiles that aren't active. They always served the active profile. It now shows the addresses for a login of that profile
+- Movies and series no longer use up the channel numbers of an Auto-update group with the same name
+- Two devices with different logins behind one address no longer end each other's HLS stream
+- Several devices on different profiles no longer make M3Undle rebuild its Xtream IDs and channel index on every request
 
 ### Upgrade notes
 
+- An existing playback username and password keep working and still follow the active profile. They are now managed on the **Logins** page
+- Live channels can get new numbers if their Auto-update group has the same name as a movie or series category
+- A profile can't be deleted while a login uses it
 - Database migrations run automatically on startup. Take a full backup first, so you can restore it if you need to go back
 - The settings-only backup doesn't include shared groups or any other channel mapping. Use a full backup for those
 

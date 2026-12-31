@@ -40,4 +40,5 @@ public sealed record StreamClientSnapshot(
     string? DisplayName = null,
     bool UpgradedFromTs = false,
     DateTimeOffset? LastActivityUtc = null,
-    DateTimeOffset? LastMediaActivityUtc = null);
+    DateTimeOffset? LastMediaActivityUtc = null,
+    string? Login = null);

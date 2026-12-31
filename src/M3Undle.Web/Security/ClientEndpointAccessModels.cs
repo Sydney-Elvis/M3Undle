@@ -27,7 +27,13 @@ public sealed record AccessCredential(
     string Username,
     string PasswordHash,
     bool Enabled,
-    AccessCredentialAuthType AuthType);
+    AccessCredentialAuthType AuthType,
+    string? DisplayName = null,
+    int MaxStreams = 0) // 0 is unlimited; the default is already applied
+{
+    /// <summary>The credential of every request while no login is required.</summary>
+    public const string AnonymousId = "endpoint-auth-disabled";
+}
 
 public sealed record AccessBinding(
     string CredentialId,

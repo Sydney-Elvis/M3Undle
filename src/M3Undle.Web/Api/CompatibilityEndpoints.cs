@@ -189,6 +189,7 @@ public static class CompatibilityEndpoints
         IHttpClientFactory httpClientFactory,
         HlsProxyService hlsProxyService,
         GeneratedHlsSessionManager generatedHlsSessionManager,
+        LoginActivity loginActivity,
         ILineupRenderer lineupRenderer,
         HdHomeRunLineupService hdHomeRunLineupService,
         ILoggerFactory loggerFactory,
@@ -206,6 +207,7 @@ public static class CompatibilityEndpoints
             httpClientFactory,
             hlsProxyService,
             generatedHlsSessionManager,
+            loginActivity,
             lineupRenderer,
             hdHomeRunLineupService,
             loggerFactory,
@@ -224,6 +226,7 @@ public static class CompatibilityEndpoints
         IHttpClientFactory httpClientFactory,
         HlsProxyService hlsProxyService,
         GeneratedHlsSessionManager generatedHlsSessionManager,
+        LoginActivity loginActivity,
         ILineupRenderer lineupRenderer,
         HdHomeRunLineupService hdHomeRunLineupService,
         ILoggerFactory loggerFactory,
@@ -241,6 +244,7 @@ public static class CompatibilityEndpoints
             httpClientFactory,
             hlsProxyService,
             generatedHlsSessionManager,
+            loginActivity,
             lineupRenderer,
             hdHomeRunLineupService,
             loggerFactory,
@@ -258,6 +262,7 @@ public static class CompatibilityEndpoints
         IHttpClientFactory httpClientFactory,
         HlsProxyService hlsProxyService,
         GeneratedHlsSessionManager generatedHlsSessionManager,
+        LoginActivity loginActivity,
         ILineupRenderer lineupRenderer,
         HdHomeRunLineupService hdHomeRunLineupService,
         ILoggerFactory loggerFactory,
@@ -274,6 +279,7 @@ public static class CompatibilityEndpoints
             httpClientFactory,
             hlsProxyService,
             generatedHlsSessionManager,
+            loginActivity,
             lineupRenderer,
             hdHomeRunLineupService,
             loggerFactory,
@@ -291,6 +297,7 @@ public static class CompatibilityEndpoints
         IHttpClientFactory httpClientFactory,
         HlsProxyService hlsProxyService,
         GeneratedHlsSessionManager generatedHlsSessionManager,
+        LoginActivity loginActivity,
         ILineupRenderer lineupRenderer,
         HdHomeRunLineupService hdHomeRunLineupService,
         ILoggerFactory loggerFactory,
@@ -307,6 +314,7 @@ public static class CompatibilityEndpoints
             httpClientFactory,
             hlsProxyService,
             generatedHlsSessionManager,
+            loginActivity,
             lineupRenderer,
             hdHomeRunLineupService,
             loggerFactory,
@@ -324,6 +332,7 @@ public static class CompatibilityEndpoints
         IHttpClientFactory httpClientFactory,
         HlsProxyService hlsProxyService,
         GeneratedHlsSessionManager generatedHlsSessionManager,
+        LoginActivity loginActivity,
         ILineupRenderer lineupRenderer,
         HdHomeRunLineupService hdHomeRunLineupService,
         ILoggerFactory loggerFactory,
@@ -409,6 +418,7 @@ public static class CompatibilityEndpoints
             httpClientFactory,
             hlsProxyService,
             generatedHlsSessionManager,
+            loginActivity,
             loggerFactory,
             streamProxyOptions,
             cancellationToken);
@@ -426,6 +436,7 @@ public static class CompatibilityEndpoints
         IHttpClientFactory httpClientFactory,
         HlsProxyService hlsProxyService,
         GeneratedHlsSessionManager generatedHlsSessionManager,
+        LoginActivity loginActivity,
         ILineupRenderer lineupRenderer,
         HdHomeRunLineupService hdHomeRunLineupService,
         ILoggerFactory loggerFactory,
@@ -528,6 +539,7 @@ public static class CompatibilityEndpoints
             httpClientFactory,
             hlsProxyService,
             generatedHlsSessionManager,
+            loginActivity,
             loggerFactory,
             streamProxyOptions,
             cancellationToken);
@@ -543,6 +555,7 @@ public static class CompatibilityEndpoints
         IHttpClientFactory httpClientFactory,
         HlsProxyService hlsProxyService,
         GeneratedHlsSessionManager generatedHlsSessionManager,
+        LoginActivity loginActivity,
         ILoggerFactory loggerFactory,
         IOptions<StreamProxyOptions> streamProxyOptions,
         CancellationToken cancellationToken)
@@ -600,6 +613,16 @@ public static class CompatibilityEndpoints
         }
 
         var requiresHls = PlaybackModeResolver.RequiresHls(context, forceTs);
+
+        // Counted before anything opens a provider connection.
+        using var hlsLease = requiresHls
+            ? await loginActivity.OpenAsync(context, streamKey, entry.DisplayName, LoginStreamKind.Segmented, cancellationToken)
+            : null;
+        if (requiresHls && hlsLease is null)
+        {
+            await StreamErrorResponse.WriteStreamLimitAsync(context, logger, entry.DisplayName, cancellationToken);
+            return;
+        }
 
         // HLS slot reservation only applies to non-shared (native upstream HLS) sessions.
         // Shared sessions use generated HLS wrapper + ring buffer relay — no slot needed.
@@ -682,6 +705,8 @@ public static class CompatibilityEndpoints
                 return;
             }
 
+            loginActivity.BindHls(context, generatedSession.SessionId, streamKey, entry.DisplayName);
+
             var pathBase = context.Request.PathBase.HasValue
                 ? context.Request.PathBase.Value!.TrimEnd('/')
                 : string.Empty;
@@ -762,14 +787,23 @@ public static class CompatibilityEndpoints
                         await tunerAcquire.PriorSubscriber.CompleteAsync(SubscriberDisconnectReason.Retuned);
                 }
 
+                using var liveLease = await loginActivity.OpenAsync(context, streamKey, entry.DisplayName, LoginStreamKind.Live, cancellationToken);
+                if (liveLease is null)
+                {
+                    await StreamErrorResponse.WriteStreamLimitAsync(context, logger, entry.DisplayName, cancellationToken);
+                    return;
+                }
+
                 var attachment = await channelSessionManager.AttachAsync(
                     resolved.SourceDescriptor, resolved.Candidates, context, cancellationToken);
                 var session = attachment.Session;
                 subscriber = attachment.Subscriber;
+                liveLease.TrackProgress(() => subscriber.BytesSent);
                 generatedHlsSessionManager.NotifyDirectClientActive(
                     subscriber.RemoteIp,
                     subscriber.UserAgent,
-                    session.SessionId);
+                    session.SessionId,
+                    context.GetLogin());
 
                 if (tunerReservation is not null)
                 {
@@ -862,6 +896,13 @@ public static class CompatibilityEndpoints
             }
         }
 
+        using var relayLease = await loginActivity.OpenAsync(context, streamKey, entry.DisplayName, LoginStreamKind.OnDemand, cancellationToken);
+        if (relayLease is null)
+        {
+            await StreamErrorResponse.WriteStreamLimitAsync(context, logger, entry.DisplayName, cancellationToken);
+            return;
+        }
+
         ChannelSessionManager.RelaySlotReservation? relaySlotReservation = null;
         if (resolved.SourceDescriptor is not null)
         {
@@ -904,6 +945,7 @@ public static class CompatibilityEndpoints
         HlsProxyService hlsProxyService,
         StreamRequestResolver streamRequestResolver,
         ChannelSessionManager channelSessionManager,
+        LoginActivity loginActivity,
         string? u,
         CancellationToken cancellationToken)
     {
@@ -966,6 +1008,12 @@ public static class CompatibilityEndpoints
             return;
         }
 
+        if (!loginActivity.ContinueStream(context, streamKey, sourceDescriptor.DisplayName))
+        {
+            await StreamErrorResponse.WriteStreamLimitAsync(context, cancellationToken);
+            return;
+        }
+
         // Only reserve an HLS slot for non-shared (native upstream HLS) sessions.
         // Shared sessions relay through the ring buffer and don't hold a separate provider slot.
         if (!useSharedSession && sourceDescriptor is not null)
@@ -997,6 +1045,7 @@ public static class CompatibilityEndpoints
         StreamRequestResolver streamRequestResolver,
         ChannelSessionManager channelSessionManager,
         GeneratedHlsSessionManager generatedHlsSessionManager,
+        LoginActivity loginActivity,
         HlsManifestRewriter hlsManifestRewriter,
         IOptions<StreamProxyOptions> streamProxyOptions,
         ILoggerFactory loggerFactory,
@@ -1036,6 +1085,13 @@ public static class CompatibilityEndpoints
         }
 
         var entry = resolved.Entry;
+        using var hlsLease = await loginActivity.OpenAsync(context, streamKey, entry.DisplayName, LoginStreamKind.Segmented, cancellationToken);
+        if (hlsLease is null)
+        {
+            await StreamErrorResponse.WriteStreamLimitAsync(context, logger, entry.DisplayName, cancellationToken);
+            return;
+        }
+
         var generatedSession = await GeneratedHlsStarter.StartAsync(
             context, resolved, useSharedSession: true, channelSessionManager, generatedHlsSessionManager,
             context.Request.Path.Value ?? "/hls/manifest", cancellationToken);
@@ -1052,12 +1108,14 @@ public static class CompatibilityEndpoints
             return;
         }
 
+        loginActivity.BindHls(context, generatedSession.SessionId, streamKey, entry.DisplayName);
         generatedHlsSessionManager.TrackClient(
             generatedSession.SessionId,
             context.Connection.RemoteIpAddress?.ToString(),
             context.Request.Headers.UserAgent.ToString(),
             context.Request.Path.Value ?? string.Empty,
-            GeneratedHlsSessionManager.ShouldCountAsViewer(context.Request.Headers.UserAgent.ToString()));
+            GeneratedHlsSessionManager.ShouldCountAsViewer(context.Request.Headers.UserAgent.ToString()),
+            login: context.GetLogin());
 
         var manifest = await generatedHlsSessionManager.ReadManifestAsync(generatedSession.SessionId, cancellationToken);
         if (manifest is null)
@@ -1104,12 +1162,19 @@ public static class CompatibilityEndpoints
         string asset,
         HttpContext context,
         GeneratedHlsSessionManager generatedHlsSessionManager,
+        LoginActivity loginActivity,
         HlsManifestRewriter hlsManifestRewriter,
         CancellationToken cancellationToken)
     {
         if (!generatedHlsSessionManager.TryResolveAssetPath(sessionId, asset, out var filePath, out var contentType))
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        if (!loginActivity.ContinueHls(context, sessionId))
+        {
+            await StreamErrorResponse.WriteStreamLimitAsync(context, cancellationToken);
             return;
         }
 

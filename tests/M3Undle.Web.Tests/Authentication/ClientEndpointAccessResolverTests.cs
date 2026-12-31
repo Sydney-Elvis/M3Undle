@@ -225,7 +225,7 @@ public sealed class ClientEndpointAccessResolverTests
 
     private sealed class StubCredentialValidator(AccessCredential? credential = null) : ICredentialValidator
     {
-        public ValueTask<AccessCredential?> ValidateAsync(string username, string password, CancellationToken cancellationToken)
+        public ValueTask<AccessCredential?> ValidateAsync(string username, string password, LoginUse from, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             return ValueTask.FromResult(credential);

@@ -384,7 +384,7 @@ public sealed class SharedGroupTests
         CollectionAssert.AreEquivalent(new[] { "Alpha", "Bravo" }, await db.ProviderChannels.Select(x => x.DisplayName).ToListAsync());
     }
 
-    private sealed class Trigger : IRefreshTrigger
+    internal sealed class Trigger : IRefreshTrigger
     {
         public List<string> Updated { get; } = [];
         public bool IsRefreshing => false;

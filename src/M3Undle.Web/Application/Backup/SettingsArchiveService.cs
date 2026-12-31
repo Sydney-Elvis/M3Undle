@@ -234,6 +234,8 @@ public sealed class SettingsArchiveService(
                 ProfileId = profileIds[x.SourceId], Name = x.Name, Enabled = x.Enabled, IsActive = x.IsActive,
                 OutputName = x.OutputName, MergeMode = x.MergeMode, RefreshScheduleKindOverride = x.RefreshScheduleKindOverride,
                 RefreshStartupCatchupOverride = x.RefreshStartupCatchupOverride, CreatedUtc = now, UpdatedUtc = now,
+                MoviesMode = CatalogModes.IsValid(x.MoviesMode) ? x.MoviesMode : CatalogModes.All,
+                SeriesMode = CatalogModes.IsValid(x.SeriesMode) ? x.SeriesMode : CatalogModes.All,
             }));
             db.ProfileProviders.AddRange(document.ProfileProviders.Select(x => new ProfileProvider
             {
@@ -389,7 +391,7 @@ public sealed class SettingsArchiveService(
             {
                 SourceId = x.ProfileId, Name = x.Name, Enabled = x.Enabled, IsActive = x.IsActive, OutputName = x.OutputName,
                 MergeMode = x.MergeMode, RefreshScheduleKindOverride = x.RefreshScheduleKindOverride,
-                RefreshStartupCatchupOverride = x.RefreshStartupCatchupOverride,
+                RefreshStartupCatchupOverride = x.RefreshStartupCatchupOverride, MoviesMode = x.MoviesMode, SeriesMode = x.SeriesMode,
             }).ToList(),
             ProfileProviders = links.Select(x => new SettingsProfileProvider
             {
@@ -762,7 +764,7 @@ public sealed class SettingsArchiveService(
         ObservabilityMetricsEnabled = source.ObservabilityMetricsEnabled, ObservabilityMetricsMode = source.ObservabilityMetricsMode,
         ObservabilityMetricsEnableChannelLabels = source.ObservabilityMetricsEnableChannelLabels,
         ObservabilityMetricsLocalAllowedCidrs = source.ObservabilityMetricsLocalAllowedCidrs,
-        XtreamCompatibilityEnabled = source.XtreamCompatibilityEnabled,
+        XtreamCompatibilityEnabled = source.XtreamCompatibilityEnabled, LoginMaxStreams = source.LoginMaxStreams,
     };
 
     private static void ApplySiteSettings(SiteSettings target, SettingsSiteSettings source)
@@ -783,7 +785,7 @@ public sealed class SettingsArchiveService(
         target.ObservabilityMetricsEnabled = source.ObservabilityMetricsEnabled; target.ObservabilityMetricsMode = source.ObservabilityMetricsMode;
         target.ObservabilityMetricsEnableChannelLabels = source.ObservabilityMetricsEnableChannelLabels;
         target.ObservabilityMetricsLocalAllowedCidrs = source.ObservabilityMetricsLocalAllowedCidrs;
-        target.XtreamCompatibilityEnabled = source.XtreamCompatibilityEnabled;
+        target.XtreamCompatibilityEnabled = source.XtreamCompatibilityEnabled; target.LoginMaxStreams = Math.Clamp(source.LoginMaxStreams, 0, LoginService.MaxStreamLimit);
     }
 
     private static void SetOwnerOnlyPermissions(string path)

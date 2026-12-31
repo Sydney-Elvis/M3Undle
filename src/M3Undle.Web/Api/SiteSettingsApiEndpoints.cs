@@ -44,7 +44,8 @@ public static class SiteSettingsApiEndpoints
             Username: settings.Username,
             HasCredential: settings.HasCredential,
             ActiveProfileId: settings.ActiveProfileId,
-            VirtualTunerId: settings.VirtualTunerId));
+            VirtualTunerId: settings.VirtualTunerId,
+            DefaultMaxStreams: settings.DefaultMaxStreams));
     }
 
     private static async Task<Results<Ok<EndpointSecurityResponse>, ValidationProblem>> UpdateEndpointSecurityAsync(
@@ -58,7 +59,8 @@ public static class SiteSettingsApiEndpoints
             Password: request.Password,
             ActiveProfileId: request.ActiveProfileId,
             VirtualTunerId: request.VirtualTunerId,
-            XtreamCompatibilityEnabled: request.XtreamCompatibilityEnabled), cancellationToken);
+            XtreamCompatibilityEnabled: request.XtreamCompatibilityEnabled,
+            DefaultMaxStreams: request.DefaultMaxStreams), cancellationToken);
 
         if (!result.Succeeded)
         {
@@ -73,7 +75,8 @@ public static class SiteSettingsApiEndpoints
             Username: result.Settings.Username,
             HasCredential: result.Settings.HasCredential,
             ActiveProfileId: result.Settings.ActiveProfileId,
-            VirtualTunerId: result.Settings.VirtualTunerId));
+            VirtualTunerId: result.Settings.VirtualTunerId,
+            DefaultMaxStreams: result.Settings.DefaultMaxStreams));
     }
 
     private sealed record EndpointSecurityUpdateRequest(
@@ -82,14 +85,16 @@ public static class SiteSettingsApiEndpoints
         string? Password,
         string? ActiveProfileId,
         string? VirtualTunerId,
-        bool XtreamCompatibilityEnabled = true);
+        bool XtreamCompatibilityEnabled = true,
+        int? DefaultMaxStreams = null);
 
     private sealed record EndpointSecurityResponse(
         bool Enabled,
         string? Username,
         bool HasCredential,
         string? ActiveProfileId,
-        string? VirtualTunerId);
+        string? VirtualTunerId,
+        int DefaultMaxStreams);
 
     private static async Task<Ok<StreamingSettingsState>> GetStreamingSettingsAsync(
         IStreamingSettingsService streamingSettingsService,

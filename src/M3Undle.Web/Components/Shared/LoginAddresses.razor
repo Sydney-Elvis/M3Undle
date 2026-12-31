@@ -1,0 +1,52 @@
+@using M3Undle.Web.Application
+@inject NavigationManager Nav
+@inject EndpointUrlService Urls
+
+@* What to enter on a device for one login. Passwords are stored hashed, so a stand-in is shown unless it was just set. *@
+
+<MudStack Spacing="3">
+    @if (ShowXtream)
+    {
+        <div>
+            <MudText Typo="Typo.subtitle2" Class="mb-1">Xtream players</MudText>
+            <EndpointCopyRow DefaultUrl="@BaseUrl" ExtraVariants="@Variants(x => x)" />
+            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                Server address. Username <b>@Username</b>, password @if (Password is null) { <text>as set for this login</text> } else { <b>@Password</b> }
+            </MudText>
+        </div>
+    }
+    <div>
+        <MudText Typo="Typo.subtitle2" Class="mb-1">M3U playlist</MudText>
+        <EndpointCopyRow DefaultUrl="@Playlist(BaseUrl)" ExtraVariants="@Variants(Playlist)" />
+    </div>
+    <div>
+        <MudText Typo="Typo.subtitle2" Class="mb-1">XMLTV guide</MudText>
+        <EndpointCopyRow DefaultUrl="@Guide(BaseUrl)" ExtraVariants="@Variants(Guide)" />
+    </div>
+    @if (Password is null)
+    {
+        <MudText Typo="Typo.caption" Color="Color.Secondary">Replace @StandIn in the addresses with the login's password.</MudText>
+    }
+</MudStack>
+
+@code {
+    private const string StandIn = "PASSWORD";
+
+    [Parameter, EditorRequired] public string Username { get; set; } = string.Empty;
+    [Parameter] public string? Password { get; set; }
+    [Parameter] public bool ShowXtream { get; set; } = true;
+
+    private string BaseUrl => Nav.BaseUri.TrimEnd('/');
+    private string Playlist(string baseUrl) => LoginService.PlaylistAddress(baseUrl, Username, Password ?? StandIn);
+    private string Guide(string baseUrl) => LoginService.GuideAddress(baseUrl, Username, Password ?? StandIn);
+
+    private List<EndpointUrlVariant> Variants(Func<string, string> address)
+    {
+        var variants = new List<EndpointUrlVariant>();
+        if (Urls.GetDockerBaseUrl() is { } docker)
+            variants.Add(new EndpointUrlVariant("Copy Docker URL", address(docker)));
+        if (Urls.GetExternalBaseUrl() is { } external)
+            variants.Add(new EndpointUrlVariant("Copy External URL", address(external)));
+        return variants;
+    }
+}

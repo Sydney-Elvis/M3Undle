@@ -19,6 +19,8 @@ public sealed class ProfileConfiguration : IEntityTypeConfiguration<Profile>
         builder.Property(x => x.MergeMode).HasColumnName("merge_mode").IsRequired();
         builder.Property(x => x.RefreshScheduleKindOverride).HasColumnName("refresh_schedule_kind_override");
         builder.Property(x => x.RefreshStartupCatchupOverride).HasColumnName("refresh_startup_catchup_override");
+        builder.Property(x => x.MoviesMode).HasColumnName("movies_mode").IsRequired().HasDefaultValue("all");
+        builder.Property(x => x.SeriesMode).HasColumnName("series_mode").IsRequired().HasDefaultValue("all");
         builder.Property(x => x.CreatedUtc).HasColumnName("created_utc").IsRequired();
         builder.Property(x => x.UpdatedUtc).HasColumnName("updated_utc").IsRequired();
 

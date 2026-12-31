@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using M3Undle.Web.Data;
+using M3Undle.Web.Security;
 using M3Undle.Web.Streaming.Configuration;
 using M3Undle.Web.Streaming.Models;
 using M3Undle.Web.Streaming.Observability;
@@ -264,7 +265,8 @@ public sealed class GeneratedHlsSessionManager(
         bool countAsViewer = true,
         bool upgradedFromTs = false,
         bool mediaSegmentFetched = false,
-        long mediaBytesServed = 0)
+        long mediaBytesServed = 0,
+        LoginRef? login = null)
     {
         if (!_sessions.TryGetValue(sessionId, out var session))
             return;
@@ -276,7 +278,7 @@ public sealed class GeneratedHlsSessionManager(
         remoteIp = RemoteIpAddressFormatter.Format(remoteIp);
 
         var trackedClient = session.TrackClient(
-            remoteIp, userAgent, requestedRoute, countAsViewer, mediaSegmentFetched, mediaBytesServed);
+            remoteIp, userAgent, requestedRoute, countAsViewer, mediaSegmentFetched, mediaBytesServed, login?.Id);
         var record = trackedClient.Record;
         if (record.CountAsViewer)
         {
@@ -288,13 +290,14 @@ public sealed class GeneratedHlsSessionManager(
                 DisplayName: session.DisplayName,
                 UpgradedFromTs: upgradedFromTs || session.UpgradedFromTs,
                 LastActivityUtc: record.LastAccessUtc,
-                LastMediaActivityUtc: record.LastMediaAccessUtc));
+                LastMediaActivityUtc: record.LastMediaAccessUtc,
+                Login: login?.Name));
         }
 
         registry.UpsertSession(session.ToSnapshot());
 
         if (trackedClient.IsNewClient && record.CountAsViewer)
-            EvictRetunedClients(sessionId, remoteIp, userAgent, record.LastAccessUtc);
+            EvictRetunedClients(sessionId, remoteIp, userAgent, login?.Id, record.LastAccessUtc);
 
         if (trackedClient.IsNewClient && record.CountAsViewer)
         {
@@ -317,19 +320,20 @@ public sealed class GeneratedHlsSessionManager(
         string currentSessionId,
         string? remoteIp,
         string? userAgent,
+        string? loginId,
         DateTimeOffset observedAtUtc)
     {
         EvictFingerprintFromSessions(
-            remoteIp, userAgent, observedAtUtc,
+            remoteIp, userAgent, loginId, observedAtUtc,
             shouldSkip: s => string.Equals(s.SessionId, currentSessionId, StringComparison.Ordinal));
     }
 
     // Called when a client fingerprint appears on a direct (non-HLS) subscriber connection.
     // Skips HLS sessions that belong to the same parent channel; evicts from all others.
-    public void NotifyDirectClientActive(string? remoteIp, string? userAgent, string? directStreamSessionId)
+    public void NotifyDirectClientActive(string? remoteIp, string? userAgent, string? directStreamSessionId, LoginRef? login = null)
     {
         EvictFingerprintFromSessions(
-            remoteIp, userAgent, DateTimeOffset.UtcNow,
+            remoteIp, userAgent, login?.Id, DateTimeOffset.UtcNow,
             shouldSkip: s => directStreamSessionId is not null
                 && string.Equals(s.ParentStreamSessionId, directStreamSessionId, StringComparison.Ordinal));
     }
@@ -337,13 +341,14 @@ public sealed class GeneratedHlsSessionManager(
     private void EvictFingerprintFromSessions(
         string? remoteIp,
         string? userAgent,
+        string? loginId,
         DateTimeOffset observedAtUtc,
         Func<GeneratedHlsSession, bool> shouldSkip)
     {
         if (!GeneratedHlsSession.HasClientFingerprint(remoteIp, userAgent))
             return;
 
-        var clientKey = GeneratedHlsSession.CreateClientKey(remoteIp, userAgent);
+        var clientKey = GeneratedHlsSession.CreateClientKey(remoteIp, userAgent, loginId);
 
         foreach (var session in _sessions.Values)
         {
@@ -1217,8 +1222,9 @@ public sealed class GeneratedHlsSessionManager(
         public void Touch()
             => Interlocked.Exchange(ref _lastAccessUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 
-        public static string CreateClientKey(string? remoteIp, string? userAgent)
-            => remoteIp ?? userAgent ?? string.Empty;
+        // Devices with different logins are different viewers, also behind one address.
+        public static string CreateClientKey(string? remoteIp, string? userAgent, string? loginId)
+            => $"{loginId}|{remoteIp ?? userAgent}";
 
         // Higher score = more identifiable. Named app UAs beat generic platform UAs.
         private static int GetUaSpecificity(string? ua)
@@ -1233,9 +1239,10 @@ public sealed class GeneratedHlsSessionManager(
             string requestedRoute,
             bool countAsViewer,
             bool mediaSegmentFetched,
-            long mediaBytesServed)
+            long mediaBytesServed,
+            string? loginId)
         {
-            var clientKey = CreateClientKey(remoteIp, userAgent);
+            var clientKey = CreateClientKey(remoteIp, userAgent, loginId);
             var now = DateTimeOffset.UtcNow;
 
             lock (_clientSync)

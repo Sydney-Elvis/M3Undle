@@ -1,0 +1,268 @@
+@page "/logins"
+@using M3Undle.Web.Application
+@using M3Undle.Web.Components.Layout
+@using M3Undle.Web.Contracts
+@using M3Undle.Web.Streaming.Observability
+@inject LoginService LoginStore
+@inject IEndpointSecurityService EndpointSecurity
+@inject ProfilesPageService ProfilesService
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@implements IDisposable
+
+<PageTitle>M3Undle — Logins</PageTitle>
+
+<MudPaper Class="pa-4 mb-4" Elevation="1">
+    <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+        <MudStack Spacing="0">
+            <MudText Typo="Typo.h5">Logins</MudText>
+            <MudText Typo="Typo.body2" Color="Color.Secondary">Give each TV or app its own login. The login decides which profile it gets.</MudText>
+        </MudStack>
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Filled.Add"
+                   Disabled="_loading" OnClick="@(() => OpenAsync(null))">
+            New Login
+        </MudButton>
+    </MudStack>
+</MudPaper>
+
+@if (_loadError is not null)
+{
+    <MudAlert Severity="Severity.Error" Variant="Variant.Outlined">@_loadError</MudAlert>
+}
+else if (_loading)
+{
+    <MudProgressCircular Indeterminate="true" />
+}
+else
+{
+    @if (!_required)
+    {
+        <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Class="mb-4">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="3" Wrap="Wrap.Wrap">
+                <div style="flex:1; min-width:260px;">
+                    <b>Logins are not required, so they have no effect yet.</b> Every device gets the active profile, whatever it signs in with.
+                    Once they are required, a device without a login stops working, HDHomeRun clients included.
+                </div>
+                @if (_logins.Any(x => x.Enabled))
+                {
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="_saving" OnClick="RequireLoginsAsync">Require Logins</MudButton>
+                }
+            </MudStack>
+        </MudAlert>
+    }
+    else if (!_logins.Any(x => x.Enabled))
+    {
+        <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Class="mb-4">No login is enabled, so no device can play anything.</MudAlert>
+    }
+
+    @if (_logins.Count == 0)
+    {
+        <MudAlert Severity="Severity.Info" Variant="Variant.Outlined">No logins yet. Create one for each TV or app.</MudAlert>
+    }
+    else
+    {
+        <MudPaper Elevation="1">
+            @* Rows are keyed by ID, so the refresh does not replace a button while it is being clicked. *@
+            <MudTable T="string" Items="_ids" Dense="true" Hover="true" Elevation="0" Breakpoint="Breakpoint.Sm">
+                <HeaderContent>
+                    <MudTh>Name</MudTh>
+                    <MudTh>Username</MudTh>
+                    <MudTh>Profile</MudTh>
+                    <MudTh>Playing</MudTh>
+                    <MudTh>Last used</MudTh>
+                    <MudTh>Status</MudTh>
+                    <MudTh></MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    @{ var login = _byId[context]; }
+                    <MudTd DataLabel="Name">@login.Name</MudTd>
+                    <MudTd DataLabel="Username">@login.Username</MudTd>
+                    <MudTd DataLabel="Profile">
+                        @if (login.ProfileId is null)
+                        {
+                            <MudText Typo="Typo.body2" Color="Color.Secondary">Follows the active profile</MudText>
+                        }
+                        else
+                        {
+                            <MudLink Href="@($"profiles/{login.ProfileId}")">@login.ProfileName</MudLink>
+                        }
+                    </MudTd>
+                    <MudTd DataLabel="Playing">
+                        <MudText Typo="Typo.body2">@PlayingLabel(login)</MudText>
+                        @foreach (var stream in login.ActiveStreams)
+                        {
+                            <MudText Typo="Typo.caption" Color="Color.Secondary" Style="display:block;">@stream.Title · @Device(stream.UserAgent, stream.Address)</MudText>
+                        }
+                        @if (login.LastRefusal is { } refusal && DateTimeOffset.UtcNow - refusal.AtUtc < TimeSpan.FromDays(1))
+                        {
+                            <MudText Typo="Typo.caption" Color="Color.Warning" Style="display:block;">
+                                Refused @SystemEventPanelGrouping.RelativeTime(refusal.AtUtc.UtcDateTime, DateTime.UtcNow): @refusal.Title · @Device(refusal.UserAgent, refusal.Address)
+                            </MudText>
+                        }
+                    </MudTd>
+                    <MudTd DataLabel="Last used">
+                        <MudText Typo="Typo.body2">@(login.LastUsedUtc is { } used ? SystemEventPanelGrouping.RelativeTime(used, DateTime.UtcNow) : "Never")</MudText>
+                        @if (login.LastEndpoint is { } endpoint)
+                        {
+                            <MudText Typo="Typo.caption" Color="Color.Secondary" Style="display:block;">@endpoint · @Device(login.LastUserAgent, login.LastAddress)</MudText>
+                        }
+                    </MudTd>
+                    <MudTd DataLabel="Status">
+                        @if (!login.Enabled)
+                        {
+                            <StatusChip Label="Disabled" Color="Color.Default" />
+                        }
+                        else if (!login.ProfileEnabled)
+                        {
+                            <MudTooltip Text="Its profile is disabled, so this login can't play anything" Arrow="true">
+                                <span><StatusChip Label="Profile disabled" Color="Color.Warning" /></span>
+                            </MudTooltip>
+                        }
+                        else
+                        {
+                            <StatusChip Label="Enabled" Color="Color.Success" />
+                        }
+                    </MudTd>
+                    <MudTd Style="white-space:nowrap; text-align:right;">
+                        <MudTooltip Text="Show addresses" Arrow="true">
+                            <MudIconButton Icon="@Icons.Material.Filled.Link" Size="Size.Small" aria-label="Show addresses" OnClick="@(() => ShowAddressesAsync(login))" />
+                        </MudTooltip>
+                        <MudTooltip Text="Edit" Arrow="true">
+                            <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" aria-label="Edit" OnClick="@(() => OpenAsync(login))" />
+                        </MudTooltip>
+                        <MudTooltip Text="Delete" Arrow="true">
+                            <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error" aria-label="Delete" OnClick="@(() => DeleteAsync(login))" />
+                        </MudTooltip>
+                    </MudTd>
+                </RowTemplate>
+            </MudTable>
+        </MudPaper>
+        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mt-2">
+            Disabling or deleting a login blocks its next request. A channel that is already playing may go on until the viewer changes it.
+            Two devices behind one address that play the same movie or HLS channel count as one.
+        </MudText>
+    }
+}
+
+@code {
+    private List<LoginDto> _logins = [];
+    private List<string> _ids = [];
+    private Dictionary<string, LoginDto> _byId = [];
+    private List<ProfileStubDto> _profiles = [];
+    private bool _required;
+    private bool _loading = true;
+    private bool _saving;
+    private int _defaultMaxStreams;
+    private string? _loadError;
+    private readonly CancellationTokenSource _closed = new();
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender)
+            _ = RefreshAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_closed.Token))
+            {
+                await InvokeAsync(async () =>
+                {
+                    if (_loading)
+                        return;
+                    await LoadAsync();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    public void Dispose()
+    {
+        _closed.Cancel();
+        _closed.Dispose();
+    }
+
+    private static string PlayingLabel(LoginDto login) =>
+        login.StreamLimit > 0 ? $"{login.ActiveStreams.Count} of {login.StreamLimit}" : $"{login.ActiveStreams.Count}, no limit";
+
+    private static string Device(string? userAgent, string? address) =>
+        string.IsNullOrEmpty(userAgent) ? address ?? "unknown device" : $"{ClientUserAgentResolver.Resolve(userAgent).DisplayName} at {address ?? "unknown address"}";
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _logins = await LoginStore.ListAsync(CancellationToken.None);
+            _byId = _logins.ToDictionary(x => x.LoginId);
+            _ids = _logins.ConvertAll(x => x.LoginId);
+            _profiles = await ProfilesService.GetProfileStubsAsync(CancellationToken.None);
+            var settings = await EndpointSecurity.GetSettingsAsync(CancellationToken.None);
+            _required = settings.Enabled;
+            _defaultMaxStreams = settings.DefaultMaxStreams;
+            _loadError = null;
+        }
+        catch (Exception ex) { _loadError = $"Failed to load logins: {ex.Message}"; }
+        finally { _loading = false; }
+    }
+
+    private async Task OpenAsync(LoginDto? login)
+    {
+        var dialog = await DialogService.ShowAsync<LoginDialog>(login is null ? "New Login" : $"Edit {login.Name}", new DialogParameters<LoginDialog>
+        {
+            { x => x.Login, login },
+            { x => x.Profiles, _profiles },
+            { x => x.DefaultMaxStreams, _defaultMaxStreams },
+        }, new DialogOptions { CloseButton = true, BackdropClick = false });
+        await dialog.Result;
+        await LoadAsync();
+    }
+
+    private Task ShowAddressesAsync(LoginDto login) =>
+        DialogService.ShowAsync<LoginAddressesDialog>($"Addresses for {login.Name}", new DialogParameters<LoginAddressesDialog>
+        {
+            { x => x.Username, login.Username },
+        }, new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.Small, FullWidth = true });
+
+    private async Task DeleteAsync(LoginDto login)
+    {
+        if (await DialogService.ShowMessageBoxAsync("Delete Login", $"Delete \"{login.Name}\"? Devices that use it stop working.", yesText: "Delete", cancelText: "Cancel") != true)
+            return;
+
+        try
+        {
+            if (await LoginStore.DeleteAsync(login.LoginId, CancellationToken.None) is { } error)
+                Snackbar.Add(error, Severity.Warning);
+        }
+        catch (Exception ex) { Snackbar.Add($"Failed to delete: {ex.Message}", Severity.Error); }
+        await LoadAsync();
+    }
+
+    private async Task RequireLoginsAsync()
+    {
+        if (await DialogService.ShowMessageBoxAsync("Require Logins",
+                "Every device then needs one of these logins. Devices that have none stop working until you enter one, and most HDHomeRun clients can't send one at all.",
+                yesText: "Require Logins", cancelText: "Cancel") != true)
+            return;
+
+        _saving = true;
+        try
+        {
+            var current = await EndpointSecurity.GetSettingsAsync(CancellationToken.None);
+            var result = await EndpointSecurity.UpdateAsync(
+                new UpdateEndpointSecurityCommand(true, null, null, null, null, current.XtreamCompatibilityEnabled), CancellationToken.None);
+            if (!result.Succeeded)
+                Snackbar.Add(result.Error ?? "Failed to require logins.", Severity.Error);
+        }
+        catch (Exception ex) { Snackbar.Add($"Failed to require logins: {ex.Message}", Severity.Error); }
+        finally { _saving = false; }
+        await LoadAsync();
+    }
+}

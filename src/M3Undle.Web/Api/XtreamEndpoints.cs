@@ -78,6 +78,7 @@ public static class XtreamEndpoints
 
     private static async Task<IResult> ServePlayerApiAsync(
         HttpContext context,
+        LoginActivity loginActivity,
         ILineupRenderer lineupRenderer,
         XtreamStreamIdCache streamIdCache,
         ApplicationDbContext db,
@@ -103,7 +104,7 @@ public static class XtreamEndpoints
                 .Join(db.Providers.Where(p => p.Enabled), pp => pp.ProviderId, p => p.ProviderId, (pp, p) => p.PlaylistExpiresUtc)
                 .Where(e => e != null)
                 .MinAsync(e => e, cancellationToken);
-            return BuildAccountInfoResult(context, access, minExpiry);
+            return BuildAccountInfoResult(context, access, loginActivity, minExpiry);
         }
 
         // EPG actions always return an empty envelope — no lineup needed.
@@ -201,7 +202,7 @@ public static class XtreamEndpoints
             : extension.ToLowerInvariant();
     }
 
-    private static IResult BuildAccountInfoResult(HttpContext context, ResolvedClientAccess access, DateTime? minProviderExpiry)
+    private static IResult BuildAccountInfoResult(HttpContext context, ResolvedClientAccess access, LoginActivity loginActivity, DateTime? minProviderExpiry)
     {
         var now = DateTimeOffset.UtcNow;
 
@@ -224,9 +225,10 @@ public static class XtreamEndpoints
                 status = "Active",
                 exp_date = expDate,
                 is_trial = "0",
-                active_cons = "0",
+                active_cons = loginActivity.Streams(access.Credential.Id).Count.ToString(),
                 created_at = now.ToUnixTimeSeconds().ToString(),
-                max_connections = "1",
+                // Without a limit this stays what apps were always told.
+                max_connections = Math.Max(1, access.Credential.MaxStreams).ToString(),
                 allowed_output_formats = new[] { "ts", "m3u8" },
             },
             server_info = new
@@ -594,6 +596,7 @@ public static class XtreamEndpoints
         IHttpClientFactory httpClientFactory,
         HlsProxyService hlsProxyService,
         GeneratedHlsSessionManager generatedHlsSessionManager,
+        LoginActivity loginActivity,
         ILoggerFactory loggerFactory,
         IOptions<StreamProxyOptions> streamProxyOptions,
         CancellationToken cancellationToken)
@@ -706,6 +709,16 @@ public static class XtreamEndpoints
 
         var requiresHls = clientRequestedHls || PlaybackModeResolver.RequiresHls(context, forceTs);
 
+        // Counted before anything opens a provider connection.
+        using var hlsLease = requiresHls
+            ? await loginActivity.OpenAsync(context, streamKey, entry.DisplayName, LoginStreamKind.Segmented, cancellationToken)
+            : null;
+        if (requiresHls && hlsLease is null)
+        {
+            await StreamErrorResponse.WriteStreamLimitAsync(context, logger, entry.DisplayName, cancellationToken);
+            return;
+        }
+
         // HLS slot reservation only applies to non-shared (native upstream HLS) sessions.
         ChannelSessionManager.HlsSlotReservation? hlsSlotReservation = null;
         if (requiresHls && !resolved.UseSharedSession && resolved.SourceDescriptor is not null)
@@ -780,6 +793,8 @@ public static class XtreamEndpoints
                 return;
             }
 
+            loginActivity.BindHls(context, generatedSession.SessionId, streamKey, entry.DisplayName);
+
             var generatedManifestUrl = BuildGeneratedXtreamHlsManifestRedirectUrl(
                 context,
                 generatedSession.SessionId);
@@ -793,14 +808,23 @@ public static class XtreamEndpoints
             SubscriberConnection? subscriber = null;
             try
             {
+                using var liveLease = await loginActivity.OpenAsync(context, streamKey, entry.DisplayName, LoginStreamKind.Live, cancellationToken);
+                if (liveLease is null)
+                {
+                    await StreamErrorResponse.WriteStreamLimitAsync(context, logger, entry.DisplayName, cancellationToken);
+                    return;
+                }
+
                 var attachment = await channelSessionManager.AttachAsync(
                     resolved.SourceDescriptor, resolved.Candidates, context, cancellationToken);
                 var session = attachment.Session;
                 subscriber = attachment.Subscriber;
+                liveLease.TrackProgress(() => subscriber.BytesSent);
                 generatedHlsSessionManager.NotifyDirectClientActive(
                     subscriber.RemoteIp,
                     subscriber.UserAgent,
-                    session.SessionId);
+                    session.SessionId,
+                    context.GetLogin());
                 await subscriber.Completion;
                 return;
             }
@@ -842,6 +866,13 @@ public static class XtreamEndpoints
             }
         }
 
+        using var relayLease = await loginActivity.OpenAsync(context, streamKey, entry.DisplayName, LoginStreamKind.OnDemand, cancellationToken);
+        if (relayLease is null)
+        {
+            await StreamErrorResponse.WriteStreamLimitAsync(context, logger, entry.DisplayName, cancellationToken);
+            return;
+        }
+
         ChannelSessionManager.RelaySlotReservation? relaySlotReservation = null;
         if (resolved.SourceDescriptor is not null)
         {
@@ -878,6 +909,7 @@ public static class XtreamEndpoints
         HlsProxyService hlsProxyService,
         StreamRequestResolver streamRequestResolver,
         ChannelSessionManager channelSessionManager,
+        LoginActivity loginActivity,
         ILoggerFactory loggerFactory,
         string? u,
         CancellationToken cancellationToken)
@@ -930,6 +962,12 @@ public static class XtreamEndpoints
             providerId = resolved.SourceDescriptor.ProviderId;
             useSharedSession = resolved.UseSharedSession;
 
+            if (!loginActivity.ContinueStream(context, streamKey, resolved.SourceDescriptor.DisplayName))
+            {
+                await StreamErrorResponse.WriteStreamLimitAsync(context, cancellationToken);
+                return;
+            }
+
             // Only reserve HLS slot for non-shared (native upstream HLS) sessions.
             if (!useSharedSession)
             {
@@ -975,6 +1013,7 @@ public static class XtreamEndpoints
         StreamRequestResolver streamRequestResolver,
         ChannelSessionManager channelSessionManager,
         GeneratedHlsSessionManager generatedHlsSessionManager,
+        LoginActivity loginActivity,
         HlsManifestRewriter hlsManifestRewriter,
         IOptions<StreamProxyOptions> streamProxyOptions,
         ILoggerFactory loggerFactory,
@@ -1036,6 +1075,13 @@ public static class XtreamEndpoints
         }
 
         var entry = resolved.Entry;
+        using var hlsLease = await loginActivity.OpenAsync(context, streamKey, entry.DisplayName, LoginStreamKind.Segmented, cancellationToken);
+        if (hlsLease is null)
+        {
+            await StreamErrorResponse.WriteStreamLimitAsync(context, logger, entry.DisplayName, cancellationToken);
+            return;
+        }
+
         var generatedSession = await GeneratedHlsStarter.StartAsync(
             context, resolved, useSharedSession: true, channelSessionManager, generatedHlsSessionManager,
             context.Request.Path.Value ?? "/hls/xtream/manifest", cancellationToken,
@@ -1059,13 +1105,15 @@ public static class XtreamEndpoints
         var hintUa      = context.Request.Query["_ua"].ToString();
         var requestUa   = context.Request.Headers.UserAgent.ToString();
         var effectiveUa = string.IsNullOrEmpty(hintUa) ? requestUa : hintUa;
+        loginActivity.BindHls(context, generatedSession.SessionId, streamKey, entry.DisplayName);
         generatedHlsSessionManager.TrackClient(
             generatedSession.SessionId,
             context.Connection.RemoteIpAddress?.ToString(),
             effectiveUa,
             context.Request.Path.Value ?? string.Empty,
             GeneratedHlsSessionManager.ShouldCountAsViewer(effectiveUa),
-            upgradedFromTs: string.Equals(context.Request.Query["_from"], "ts", StringComparison.Ordinal));
+            upgradedFromTs: string.Equals(context.Request.Query["_from"], "ts", StringComparison.Ordinal),
+            login: context.GetLogin());
 
         var manifest = await generatedHlsSessionManager.ReadManifestAsync(generatedSession.SessionId, cancellationToken);
         if (manifest is null)
@@ -1104,12 +1152,19 @@ public static class XtreamEndpoints
         string asset,
         HttpContext context,
         GeneratedHlsSessionManager generatedHlsSessionManager,
+        LoginActivity loginActivity,
         HlsManifestRewriter hlsManifestRewriter,
         CancellationToken cancellationToken)
     {
         if (!generatedHlsSessionManager.TryResolveAssetPath(sessionId, asset, out var filePath, out var contentType))
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        if (!loginActivity.ContinueHls(context, sessionId))
+        {
+            await StreamErrorResponse.WriteStreamLimitAsync(context, cancellationToken);
             return;
         }
 

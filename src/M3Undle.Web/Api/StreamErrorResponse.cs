@@ -1,3 +1,4 @@
+using M3Undle.Web.Security;
 using Microsoft.AspNetCore.Http;
 
 namespace M3Undle.Web.Api;
@@ -33,6 +34,30 @@ internal static class StreamErrorResponse
             """;
 
         await response.WriteAsync(html, cancellationToken);
+    }
+
+    /// <summary>Refuses a new stream because its login already plays as many as it may.</summary>
+    internal static Task WriteStreamLimitAsync(HttpContext context, ILogger logger, string title, CancellationToken cancellationToken)
+    {
+        logger.LogWarning(
+            "Stream refused: login {Login} is at its limit of {Limit}. channel={Channel} client={Client}",
+            context.GetLogin()?.Name,
+            context.GetResolvedClientAccess().Credential.MaxStreams,
+            title,
+            context.Connection.RemoteIpAddress);
+        return WriteStreamLimitAsync(context, cancellationToken);
+    }
+
+    internal static Task WriteStreamLimitAsync(HttpContext context, CancellationToken cancellationToken)
+    {
+        // HDHomeRun clients know "all tuners in use", and nothing else that fits.
+        var hdHomeRun = LoginUse.From(context).Endpoint == LoginUse.HdHomeRun;
+        if (hdHomeRun)
+            context.Response.Headers["X-HDHomeRun-Error"] = "805";
+        context.Response.StatusCode = hdHomeRun ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status429TooManyRequests;
+        context.Response.Headers.RetryAfter = "15";
+        context.Response.ContentType = "text/plain; charset=utf-8";
+        return context.Response.WriteAsync("This login is already playing on as many devices as it may.", cancellationToken);
     }
 
     private static string HtmlEncode(string value)

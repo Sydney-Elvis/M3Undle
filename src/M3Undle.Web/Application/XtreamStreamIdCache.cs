@@ -42,7 +42,10 @@ public sealed class XtreamStreamIdCache(ILogger<XtreamStreamIdCache> logger)
     public const int MaxStreamId = 9_999_999;
 
     private readonly object _gate = new();
-    private volatile CachedAssignment? _cache;
+
+    // One per profile being watched. Newest last, so profiles in use don't evict each other on every request.
+    private const int MaxCached = 8;
+    private volatile CachedAssignment[] _cache = [];
 
     private sealed record CachedAssignment(string SnapshotId, StreamIdAssignment Assignment);
 
@@ -135,22 +138,20 @@ public sealed class XtreamStreamIdCache(ILogger<XtreamStreamIdCache> logger)
     /// Returns the (cached) bijective ID assignment for a snapshot, built from the rendered
     /// lineup's stream keys. Both the <c>player_api</c> listing (key → ID) and path-auth streaming
     /// (ID → key) call this with the same snapshot lineup, so the IDs they advertise and resolve
-    /// always agree. The assignment is rebuilt only when the active snapshot changes.
+    /// always agree. The assignment is built once per snapshot.
     /// </summary>
     public StreamIdAssignment GetAssignment(
         string snapshotId,
         IEnumerable<string> streamKeys,
         IReadOnlyDictionary<string, int>? reserved = null)
     {
-        var snapshot = _cache;
-        if (snapshot is not null && snapshot.SnapshotId == snapshotId)
-            return snapshot.Assignment;
+        if (Array.Find(_cache, x => x.SnapshotId == snapshotId) is { } cached)
+            return cached.Assignment;
 
         lock (_gate)
         {
-            snapshot = _cache;
-            if (snapshot is not null && snapshot.SnapshotId == snapshotId)
-                return snapshot.Assignment;
+            if (Array.Find(_cache, x => x.SnapshotId == snapshotId) is { } built)
+                return built.Assignment;
 
             var assignment = BuildAssignment(streamKeys, reserved);
 
@@ -162,7 +163,7 @@ public sealed class XtreamStreamIdCache(ILogger<XtreamStreamIdCache> logger)
                 relocated,
                 MaxStreamId);
 
-            _cache = new CachedAssignment(snapshotId, assignment);
+            _cache = [.. _cache.TakeLast(MaxCached - 1), new CachedAssignment(snapshotId, assignment)];
             return assignment;
         }
     }

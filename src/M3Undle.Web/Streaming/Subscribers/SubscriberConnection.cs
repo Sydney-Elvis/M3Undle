@@ -1,5 +1,6 @@
 using System.IO.Pipelines;
 using System.Threading.Channels;
+using M3Undle.Web.Security;
 using M3Undle.Web.Streaming.Buffering;
 using M3Undle.Web.Streaming.Observability;
 
@@ -77,6 +78,7 @@ public sealed class SubscriberConnection : IDisposable
         RemoteIp = RemoteIpAddressFormatter.Format(context.Connection.RemoteIpAddress);
         UserAgent = context.Request.Headers.UserAgent.ToString();
         RequestPath = context.Request.Path.Value ?? requestedRoute;
+        Login = context.GetLogin()?.Name;
     }
 
     public string ClientId { get; }
@@ -94,6 +96,8 @@ public sealed class SubscriberConnection : IDisposable
     public string? RemoteIp { get; }
 
     public string? UserAgent { get; }
+
+    public string? Login { get; }
 
     public HdhrSubscriberDiagnostics? HdhrDiagnostics => Volatile.Read(ref _hdhrDiagnostics);
 
@@ -261,7 +265,8 @@ public sealed class SubscriberConnection : IDisposable
             QueueDepth,
             IsInternal,
             Delivery: DeliveryMethod.RawTs,
-            DeliveryReason: "Direct MPEG-TS passthrough (no remux)");
+            DeliveryReason: "Direct MPEG-TS passthrough (no remux)",
+            Login: Login);
 
     private async Task PumpAsync(BufferSnapshot initialSnapshot, CancellationToken ct)
     {

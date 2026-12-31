@@ -1,0 +1,196 @@
+@using M3Undle.Web.Application
+@using M3Undle.Web.Contracts
+@inject ProfileCatalogService Catalog
+@inject ISnackbar Snackbar
+
+<MudPaper Class="pa-4" Elevation="1">
+    <MudText Typo="Typo.h6" Class="mb-1">Movies &amp; Series</MudText>
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true">@_error</MudAlert>
+    }
+    else if (_catalog is null)
+    {
+        <MudProgressLinear Indeterminate="true" />
+    }
+    else
+    {
+        <MudText Typo="Typo.caption" Color="Color.Secondary">
+            What this profile takes from its providers. Categories are the provider's own and titles can be in the wrong one, so don't rely on this as a parental control.
+        </MudText>
+        <MudGrid Spacing="2" Class="mt-1">
+            <MudItem xs="12" sm="6">
+                <MudSelect T="string" @bind-Value="_movies" Label="Movies" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_saving">
+                    <MudSelectItem Value="@CatalogModes.All">All categories</MudSelectItem>
+                    <MudSelectItem Value="@CatalogModes.Picked">Picked categories</MudSelectItem>
+                    <MudSelectItem Value="@CatalogModes.Off">None</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="string" @bind-Value="_series" Label="Series" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_saving">
+                    <MudSelectItem Value="@CatalogModes.All">All categories</MudSelectItem>
+                    <MudSelectItem Value="@CatalogModes.Picked">Picked categories</MudSelectItem>
+                    <MudSelectItem Value="@CatalogModes.Off">None</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+        </MudGrid>
+
+        @if (_movies == CatalogModes.Picked || _series == CatalogModes.Picked)
+        {
+            var choices = Choices;
+            var shown = Shown(choices);
+            @if (choices.Count == 0)
+            {
+                <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mt-3">
+                    No categories to pick. Turn on Movies or Series for a provider of this profile and let it refresh first.
+                </MudAlert>
+            }
+            else
+            {
+                <MudTextField T="string" @bind-Value="_search" Label="Find categories" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true"
+                              Clearable="true" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Class="mt-3" />
+                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Class="mt-1" Wrap="Wrap.Wrap">
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                        @choices.Count(x => _picked.Contains(x.ProviderGroupId)) of @choices.Count categories, @(choices.Where(x => _picked.Contains(x.ProviderGroupId)).Sum(x => x.TitleCount).ToString("N0")) titles
+                    </MudText>
+                    <MudSpacer />
+                    <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="@(_saving || shown.Count == 0)" OnClick="@(() => _picked.UnionWith(shown.Select(x => x.ProviderGroupId)))">Pick Shown</MudButton>
+                    <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="@(_saving || shown.Count == 0)" OnClick="@(() => _picked.ExceptWith(shown.Select(x => x.ProviderGroupId)))">Clear Shown</MudButton>
+                </MudStack>
+                <div style="height:320px; overflow-y:auto; border-top:1px solid var(--mud-palette-divider);">
+                    <Virtualize Items="shown" Context="category" ItemSize="44">
+                        <div @key="category.ProviderGroupId" style="height:44px; display:flex; align-items:center; gap:8px;">
+                            <MudCheckBox T="bool" Dense="true" Size="Size.Small" Color="Color.Primary" Disabled="_saving" aria-label="@category.Name"
+                                         Value="@_picked.Contains(category.ProviderGroupId)"
+                                         ValueChanged="@(on => { if (on) _picked.Add(category.ProviderGroupId); else _picked.Remove(category.ProviderGroupId); })" />
+                            <div style="flex:1; min-width:0;">
+                                <MudText Typo="Typo.body2" Style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">@category.Name</MudText>
+                                <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                    @(category.ContentType == "vod" ? "Movies" : "Series") · @category.ProviderName · @category.TitleCount.ToString("N0") title@(category.TitleCount == 1 ? "" : "s")
+                                </MudText>
+                            </div>
+                            @if (!category.Available)
+                            {
+                                <MudTooltip Text="The provider dropped it, or has this kind of content turned off" Arrow="true">
+                                    <span><StatusChip Label="Not available" Color="Color.Default" /></span>
+                                </MudTooltip>
+                            }
+                            else if (category.IsNew)
+                            {
+                                <MudTooltip Text="Added by the provider after you last saved. It stays out until you pick it" Arrow="true">
+                                    <span><StatusChip Label="New" Color="Color.Info" /></span>
+                                </MudTooltip>
+                            }
+                        </div>
+                    </Virtualize>
+                </div>
+                @if (NothingPicked is { } nothing)
+                {
+                    <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mt-2">@nothing</MudAlert>
+                }
+            }
+        }
+
+        @if (HasChanges)
+        {
+            <MudStack Row="true" Justify="Justify.FlexEnd" Class="mt-3">
+                <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_saving" OnClick="LoadAsync">Cancel</MudButton>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="_saving" OnClick="SaveAsync">
+                    @(_saving ? "Saving..." : "Save Movies & Series")
+                </MudButton>
+            </MudStack>
+        }
+    }
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired] public string ProfileId { get; set; } = string.Empty;
+
+    private ProfileCatalogDto? _catalog;
+    private string _movies = CatalogModes.All;
+    private string _series = CatalogModes.All;
+    private readonly HashSet<string> _picked = new(StringComparer.Ordinal);
+    private string? _search;
+    private string? _error;
+    private string? _loadedProfileId;
+    private bool _saving;
+
+    // A picked category stays picked while its kind is set to all or none, so switching back restores the choice.
+    private List<ProfileCatalogCategoryDto> Choices => _catalog!.Categories
+        .Where(x => (x.ContentType == "vod" ? _movies : _series) == CatalogModes.Picked)
+        .ToList();
+
+    private bool HasChanges => _catalog is not null
+        && (_movies != _catalog.MoviesMode || _series != _catalog.SeriesMode
+            || !_picked.SetEquals(_catalog.Categories.Where(x => x.Picked).Select(x => x.ProviderGroupId)));
+
+    private string? NothingPicked
+    {
+        get
+        {
+            var movies = _movies == CatalogModes.Picked && !_catalog!.Categories.Any(x => x.ContentType == "vod" && _picked.Contains(x.ProviderGroupId));
+            var series = _series == CatalogModes.Picked && !_catalog!.Categories.Any(x => x.ContentType == "series" && _picked.Contains(x.ProviderGroupId));
+            return (movies, series) switch
+            {
+                (true, true) => "No category is picked, so this profile gets no movies and no series.",
+                (true, false) => "No movie category is picked, so this profile gets no movies.",
+                (false, true) => "No series category is picked, so this profile gets no series.",
+                _ => null,
+            };
+        }
+    }
+
+    // Every word has to be in the name, the provider or the kind, in any order.
+    private List<ProfileCatalogCategoryDto> Shown(List<ProfileCatalogCategoryDto> choices)
+    {
+        var words = (_search ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return words.Length == 0
+            ? choices
+            : choices.Where(x => words.All(w => $"{x.Name} {x.ProviderName} {(x.ContentType == "vod" ? "movies" : "series")}".Contains(w, StringComparison.OrdinalIgnoreCase))).ToList();
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedProfileId == ProfileId)
+            return;
+        _loadedProfileId = ProfileId;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _catalog = await Catalog.GetAsync(ProfileId, CancellationToken.None);
+            _error = _catalog is null ? ProfileCatalogService.ProfileMissing : null;
+            if (_catalog is null)
+                return;
+            (_movies, _series) = (_catalog.MoviesMode, _catalog.SeriesMode);
+            _picked.Clear();
+            _picked.UnionWith(_catalog.Categories.Where(x => x.Picked).Select(x => x.ProviderGroupId));
+        }
+        catch (Exception ex) { _error = $"Failed to load movies and series: {ex.Message}"; }
+    }
+
+    private async Task SaveAsync()
+    {
+        _saving = true;
+        try
+        {
+            var error = await Catalog.SetAsync(ProfileId, new SetProfileCatalogRequest
+            {
+                MoviesMode = _movies, SeriesMode = _series, ProviderGroupIds = [.. _picked],
+            }, CancellationToken.None);
+            if (error is not null)
+            {
+                Snackbar.Add(error, Severity.Error);
+                return;
+            }
+
+            Snackbar.Add("Saved. The lineup is being updated.", Severity.Success);
+            await LoadAsync();
+        }
+        catch (Exception ex) { Snackbar.Add($"Failed to save: {ex.Message}", Severity.Error); }
+        finally { _saving = false; }
+    }
+}

@@ -529,7 +529,8 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
                 source.RemoteIp,
                 source.UserAgent,
                 effectiveTtl,
-                _timeProvider);
+                _timeProvider,
+                source.Login);
             _hlsSlots[key] = newSlot;
             _logger.LogInformation(
                 "Reserved HLS admission slot for '{DisplayName}' ({TotalUpstreams} upstream(s) now tracked).",
@@ -618,7 +619,8 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
                 source.RequestedRoute,
                 source.RemoteIp,
                 source.UserAgent,
-                _timeProvider);
+                _timeProvider,
+                source.Login);
             _relaySlots[slot.SessionId] = slot;
             _logger.LogInformation(
                 "Reserved direct-relay slot for '{DisplayName}' ({TotalUpstreams} upstream(s) now tracked).",
@@ -819,7 +821,8 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
             QueueDepth: 0,
             Delivery: DeliveryMethod.Hls,
             DeliveryReason: "Native HLS passthrough (upstream serves HLS)",
-            DisplayName: slot.DisplayName));
+            DisplayName: slot.DisplayName,
+            Login: slot.Login));
 
         _registry.UpsertProvider(new StreamProviderSnapshot(
             SessionId: slot.SessionId,
@@ -861,7 +864,8 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
             QueueDepth: 0,
             Delivery: DeliveryMethod.RawTs,
             DeliveryReason: "Direct relay (VOD/series)",
-            DisplayName: slot.DisplayName));
+            DisplayName: slot.DisplayName,
+            Login: slot.Login));
 
         _registry.UpsertProvider(new StreamProviderSnapshot(
             SessionId: slot.SessionId,
@@ -1023,7 +1027,8 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
         string? remoteIp,
         string? userAgent,
         TimeSpan ttl,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        string? login = null)
     {
         private readonly TimeProvider _timeProvider = timeProvider;
         private long _expiresUnixMs = timeProvider.GetUtcNow().Add(ttl).ToUnixTimeMilliseconds();
@@ -1032,6 +1037,7 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
 
         public string SessionId { get; } = Guid.NewGuid().ToString("N");
         public ChannelSessionKey Key { get; } = key;
+        public string? Login { get; } = login;
         public string DisplayName { get; } = displayName;
         public string RequestedRoute { get; } = requestedRoute;
         public string? RemoteIp { get; } = remoteIp;
@@ -1072,7 +1078,8 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
         string requestedRoute,
         string? remoteIp,
         string? userAgent,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        string? login = null)
     {
         private readonly TimeProvider _timeProvider = timeProvider;
         private long _lastUpstreamByteUnixMs;
@@ -1080,6 +1087,7 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
 
         public string SessionId { get; } = Guid.NewGuid().ToString("N");
         public ChannelSessionKey Key { get; } = key;
+        public string? Login { get; } = login;
         public string DisplayName { get; } = displayName;
         public string RequestedRoute { get; } = requestedRoute;
         public string? RemoteIp { get; } = remoteIp;

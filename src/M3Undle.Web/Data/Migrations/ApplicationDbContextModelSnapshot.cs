@@ -16,7 +16,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261230153201_AddSharedGroups";
+    public override string LastMigrationId => "20261230173520_AddLoginLimits";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -582,9 +582,33 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("TEXT")
                     .HasColumnName("created_utc");
 
+                b.Property<string>("DisplayName")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("display_name");
+
                 b.Property<bool>("Enabled")
                     .HasColumnType("INTEGER")
                     .HasColumnName("enabled");
+
+                b.Property<string>("LastAddress")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("last_address");
+
+                b.Property<string>("LastEndpoint")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("last_endpoint");
+
+                b.Property<DateTime?>("LastUsedUtc")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("last_used_utc");
+
+                b.Property<string>("LastUserAgent")
+                    .HasColumnType("TEXT")
+                    .HasColumnName("last_user_agent");
+
+                b.Property<int?>("MaxStreams")
+                    .HasColumnType("INTEGER")
+                    .HasColumnName("max_streams");
 
                 b.Property<string>("NormalizedUsername")
                     .IsRequired()
@@ -1845,6 +1869,13 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("TEXT")
                     .HasColumnName("merge_mode");
 
+                b.Property<string>("MoviesMode")
+                    .IsRequired()
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT")
+                    .HasDefaultValue("all")
+                    .HasColumnName("movies_mode");
+
                 b.Property<string>("Name")
                     .IsRequired()
                     .HasColumnType("TEXT")
@@ -1862,6 +1893,13 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                 b.Property<bool?>("RefreshStartupCatchupOverride")
                     .HasColumnType("INTEGER")
                     .HasColumnName("refresh_startup_catchup_override");
+
+                b.Property<string>("SeriesMode")
+                    .IsRequired()
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT")
+                    .HasDefaultValue("all")
+                    .HasColumnName("series_mode");
 
                 b.Property<DateTime>("UpdatedUtc")
                     .HasColumnType("TEXT")
@@ -2936,6 +2974,12 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("INTEGER")
                     .HasColumnName("hdhr_tuner_count_override");
 
+                b.Property<int>("LoginMaxStreams")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("INTEGER")
+                    .HasDefaultValue(0)
+                    .HasColumnName("login_max_streams");
+
                 b.Property<bool>("ObservabilityMetricsEnableChannelLabels")
                     .ValueGeneratedOnAdd()
                     .HasColumnType("INTEGER")
@@ -3063,6 +3107,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                         HdhrSettingsRestartRequired = false,
                         HdhrSiliconDustDiscoveryEnabled = true,
                         HdhrSsdpEnabled = true,
+                        LoginMaxStreams = 0,
                         ObservabilityMetricsEnableChannelLabels = false,
                         ObservabilityMetricsEnabled = true,
                         ObservabilityMetricsMode = "LocalOnly",

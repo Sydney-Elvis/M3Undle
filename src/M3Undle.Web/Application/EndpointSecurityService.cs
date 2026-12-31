@@ -11,7 +11,9 @@ public sealed record EndpointSecuritySettings(
     bool HasCredential,
     string? ActiveProfileId,
     string? VirtualTunerId,
-    bool XtreamCompatibilityEnabled);
+    bool XtreamCompatibilityEnabled,
+    int LoginCount = 0,
+    int DefaultMaxStreams = 0);
 
 public sealed record EndpointBindingState(string? ActiveProfileId, string? VirtualTunerId);
 
@@ -21,7 +23,8 @@ public sealed record UpdateEndpointSecurityCommand(
     string? Password,
     string? ActiveProfileId,
     string? VirtualTunerId,
-    bool XtreamCompatibilityEnabled);
+    bool XtreamCompatibilityEnabled,
+    int? DefaultMaxStreams = null); // null leaves it as it is, 0 is unlimited
 
 public sealed record EndpointSecurityUpdateResult(
     bool Succeeded,
@@ -75,7 +78,9 @@ public sealed class EndpointSecurityService(ApplicationDbContext db) : IEndpoint
             HasCredential: credential is not null,
             ActiveProfileId: binding?.ActiveProfileId,
             VirtualTunerId: binding?.VirtualTunerId,
-            XtreamCompatibilityEnabled: site.XtreamCompatibilityEnabled);
+            XtreamCompatibilityEnabled: site.XtreamCompatibilityEnabled,
+            LoginCount: await db.EndpointCredentials.CountAsync(cancellationToken),
+            DefaultMaxStreams: site.LoginMaxStreams);
     }
 
     public async Task<EndpointBindingState?> GetBindingAsync(string credentialId, CancellationToken cancellationToken)
@@ -97,10 +102,13 @@ public sealed class EndpointSecurityService(ApplicationDbContext db) : IEndpoint
             .OrderBy(x => x.CreatedUtc)
             .FirstOrDefaultAsync(cancellationToken);
 
-        // TODO: remove this guard when multi-credential support is added.
-        var hasMultiple = await db.EndpointCredentials.Skip(1).AnyAsync(cancellationToken);
-        if (hasMultiple)
-            return await BuildFailureAsync("Multiple endpoint credentials exist. Only one endpoint credential is supported at this time.", cancellationToken);
+        // This command can't say which login it means, so it only edits the first one while it is the only one.
+        if ((!string.IsNullOrWhiteSpace(command.Username) || !string.IsNullOrWhiteSpace(command.Password) || !string.IsNullOrWhiteSpace(command.ActiveProfileId))
+            && await db.EndpointCredentials.Skip(1).AnyAsync(cancellationToken))
+            return await BuildFailureAsync("Multiple logins exist. Change them on the Logins page or with /api/v1/logins.", cancellationToken);
+
+        if (command.DefaultMaxStreams is < 0 or > LoginService.MaxStreamLimit)
+            return await BuildFailureAsync($"The default stream limit must be between 0 and {LoginService.MaxStreamLimit}.", cancellationToken);
 
         var now = DateTime.UtcNow;
 
@@ -111,6 +119,9 @@ public sealed class EndpointSecurityService(ApplicationDbContext db) : IEndpoint
 
         if (shouldCreateCredential)
         {
+            if (string.IsNullOrWhiteSpace(command.Username) && string.IsNullOrWhiteSpace(command.Password))
+                return await BuildFailureAsync("No login exists yet. Create one on the Logins page first.", cancellationToken);
+
             if (string.IsNullOrWhiteSpace(command.Username))
             {
                 return await BuildFailureAsync("username is required when creating endpoint credentials.", cancellationToken);
@@ -135,7 +146,7 @@ public sealed class EndpointSecurityService(ApplicationDbContext db) : IEndpoint
                 Username = username,
                 NormalizedUsername = normalized,
                 PasswordHash = _passwordHasher.HashPassword("endpoint", command.Password),
-                Enabled = command.Enabled,
+                Enabled = true,
                 AuthType = "password",
                 CreatedUtc = now,
                 UpdatedUtc = now,
@@ -165,11 +176,13 @@ public sealed class EndpointSecurityService(ApplicationDbContext db) : IEndpoint
                 credential.UpdatedUtc = now;
             }
 
-            credential.Enabled = command.Enabled;
         }
 
         if (command.Enabled && credential is null)
-            return await BuildFailureAsync("Endpoint credential is not configured.", cancellationToken);
+            return await BuildFailureAsync("No login exists yet. Create one on the Logins page first.", cancellationToken);
+
+        if (command.Enabled && credential is { Enabled: false } && !await db.EndpointCredentials.AnyAsync(x => x.Enabled, cancellationToken))
+            return await BuildFailureAsync("Every login is disabled. Enable one first, or no device can play anything.", cancellationToken);
 
         if (command.Enabled && credential is { PasswordHash.Length: 0 })
             return await BuildFailureAsync("Endpoint credential password is not configured.", cancellationToken);
@@ -210,14 +223,17 @@ public sealed class EndpointSecurityService(ApplicationDbContext db) : IEndpoint
                 binding.VirtualTunerId = string.IsNullOrWhiteSpace(command.VirtualTunerId)
                     ? "hdhr-main"
                     : command.VirtualTunerId.Trim();
+                foreach (var other in await db.EndpointAccessBindings.ToListAsync(cancellationToken))
+                    other.VirtualTunerId = binding.VirtualTunerId;
             }
 
-            binding.Enabled = command.Enabled;
+            binding.Enabled = true;
             binding.UpdatedUtc = now;
         }
 
         site.EndpointSecurityEnabled = command.Enabled;
         site.XtreamCompatibilityEnabled = command.XtreamCompatibilityEnabled;
+        site.LoginMaxStreams = command.DefaultMaxStreams ?? site.LoginMaxStreams;
         await db.SaveChangesAsync(cancellationToken);
 
         var settings = await GetSettingsAsync(cancellationToken);

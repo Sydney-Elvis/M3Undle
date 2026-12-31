@@ -191,6 +191,7 @@ else
         <MudTable T="StreamClientSnapshot" Items="_clients" Hover="true" Dense="true" Breakpoint="Breakpoint.Sm">
             <HeaderContent>
                 <MudTh>Client</MudTh>
+                <MudTh>Login</MudTh>
                 <MudTh>Channel</MudTh>
                 <MudTh>IP</MudTh>
                 <MudTh>Source</MudTh>
@@ -210,6 +211,9 @@ else
                     <MudTooltip Text="@ClientTypeTooltip(context.UserAgent, context.RequestedRoute)" Placement="Placement.Right">
                         <MudText Typo="Typo.body2">@ClientUserAgentResolver.Resolve(context.UserAgent).DisplayName</MudText>
                     </MudTooltip>
+                </MudTd>
+                <MudTd DataLabel="Login">
+                    <MudText Typo="Typo.body2">@(context.Login ?? "—")</MudText>
                 </MudTd>
                 <MudTd DataLabel="Channel">
                     @if (channelName is not null)

@@ -1,3 +1,4 @@
+using M3Undle.Web.Security;
 using M3Undle.Web.Streaming.GeneratedHls;
 
 namespace M3Undle.Web.Api;
@@ -28,7 +29,8 @@ internal static class GeneratedHlsAssetClientTracker
             context.Request.Path.Value ?? string.Empty,
             GeneratedHlsSessionManager.ShouldCountAsViewer(context.Request.Headers.UserAgent.ToString()),
             mediaSegmentFetched: mediaSegmentFetched,
-            mediaBytesServed: mediaBytesServed);
+            mediaBytesServed: mediaBytesServed,
+            login: context.GetLogin());
 
     /// <summary>
     /// Returns the on-disk length of a media-segment asset, or 0 for manifests and when the file

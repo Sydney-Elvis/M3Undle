@@ -103,6 +103,9 @@ public sealed class SiteSettingsConfiguration : IEntityTypeConfiguration<SiteSet
         builder.Property(s => s.XtreamCompatibilityEnabled)
             .HasColumnName("xtream_compatibility_enabled")
             .HasDefaultValue(true);
+        builder.Property(s => s.LoginMaxStreams)
+            .HasColumnName("login_max_streams")
+            .HasDefaultValue(0);
         builder.Property(s => s.HdhrAllowedNetworks)
             .HasColumnName("hdhr_allowed_networks");
         builder.Property(s => s.BackupScheduleEnabled)
@@ -146,6 +149,7 @@ public sealed class SiteSettingsConfiguration : IEntityTypeConfiguration<SiteSet
             ObservabilityMetricsEnableChannelLabels = false,
             ObservabilityMetricsLocalAllowedCidrs = null,
             XtreamCompatibilityEnabled = true,
+            LoginMaxStreams = 0,
             HdhrAllowedNetworks = null,
             BackupScheduleEnabled = false,
             BackupLastRunUtc = null,

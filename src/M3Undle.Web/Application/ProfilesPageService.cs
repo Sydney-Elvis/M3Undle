@@ -76,6 +76,8 @@ internal sealed class ProfilesPageService(
         var profile = await db.Profiles.SingleOrDefaultAsync(x => x.ProfileId == profileId, ct);
         if (profile is null)
             return "Profile not found.";
+        if (await LoginService.DescribeProfileUseAsync(db, profileId, ct) is { } inUse)
+            return inUse;
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
 

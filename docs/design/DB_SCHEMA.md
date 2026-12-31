@@ -60,6 +60,7 @@ Indexes:
 - merge_mode (TEXT)   -- 'single', 'merged', 'redundancy-ready'
 - refresh_schedule_kind_override (TEXT, nullable) -- null inherits global; otherwise 'manual'|'1h'|'2h'|'4h'|'6h'|'12h'|'24h'
 - refresh_startup_catchup_override (INTEGER, 0/1, nullable) -- null inherits global startup catch-up behavior
+- movies_mode, series_mode (TEXT, default 'all') -- 'all'|'picked'|'off'; applied after the provider's own Movies and Series switches
 - created_utc (TEXT)
 - updated_utc (TEXT)
 
@@ -341,17 +342,17 @@ Indexes:
 ---
 
 ### profile_catalog_group_filters
-**Reserved — unused.** Nothing writes or reads this table. Per-category VOD/series filtering was removed before 1.0, but the table is kept because migrations are append-only and databases from earlier betas may hold rows in it. Do not build on it without a new design; VOD/series selection is expected to be reworked with multi-profile support.
-
-Originally: per-profile category decisions for VOD and series, kept separate from live group filters because
-catalog categories have no channel-selection, numbering, EPG, or event-tracking behavior.
+The movie and series categories a profile has picked. Only used while the profile's `movies_mode` or `series_mode` is
+`picked`, and kept otherwise. Picks are what to include, so a category without a row is left out. Rows from early betas
+were deleted by the `AddCatalogSelection` migration. Kept separate from live group filters because catalog categories
+have no channel-selection, numbering, EPG, or event-tracking behavior.
 - profile_catalog_group_filter_id (PK, TEXT, uuid)
 - profile_id (FK profiles)
 - provider_group_id (FK provider_groups; content_type is `vod` or `series`)
-- decision (TEXT) — `'include'` | `'exclude'`
-- is_new (INTEGER, 0/1)
+- decision (TEXT) — always `'include'`
+- is_new (INTEGER, 0/1) — unused; a category first seen after the newest `updated_utc` is shown as new
 - created_utc (TEXT)
-- updated_utc (TEXT)
+- updated_utc (TEXT) — when the profile's picks were last saved
 
 Unique:
 - (profile_id, provider_group_id)
@@ -574,6 +575,30 @@ What a channel plays from, in order, including its own provider channel. No rows
 - (profile_id, shared_group_id) (PK, both FK, CASCADE)
 - position (INTEGER) -- place among the profile's groups
 - created_utc (TEXT) -- when two shared groups want one number, the one added first keeps it
+
+---
+
+### endpoint_credentials
+Playback logins, one per TV or app.
+- endpoint_credential_id (PK, TEXT, uuid)
+- display_name (TEXT, nullable) -- only shown in M3Undle; the username when null
+- username, normalized_username (TEXT, unique)
+- password_hash (TEXT)
+- enabled (INTEGER, 0/1) -- independent of `site_settings.endpoint_security_enabled`, which decides whether logins are required
+- auth_type (TEXT) -- 'password'
+- last_used_utc, last_endpoint, last_address, last_user_agent (TEXT, nullable) -- written at most every five minutes; never holds a password
+- max_streams (INTEGER, nullable) -- streams at the same time; null follows `site_settings.login_max_streams`, 0 is unlimited
+- created_utc, updated_utc (TEXT)
+
+### endpoint_access_bindings
+The profile a login opens. One row per login.
+- endpoint_access_binding_id (PK, TEXT, uuid)
+- endpoint_credential_id (FK endpoint_credentials, CASCADE, unique)
+- active_profile_id (FK profiles, nullable) -- null follows the active profile; only logins from before the Logins page have that
+- default_profile_id (FK profiles, nullable) -- unused
+- virtual_tuner_id (TEXT, nullable) -- the same for every login
+- enabled (INTEGER, 0/1) -- always 1
+- created_utc, updated_utc (TEXT)
 
 ---
 

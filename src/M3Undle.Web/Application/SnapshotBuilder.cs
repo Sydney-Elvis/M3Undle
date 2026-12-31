@@ -1064,10 +1064,11 @@ public sealed class SnapshotBuilder(
             .OrderByDescending(s => s.CreatedUtc)
             .FirstOrDefaultAsync(cancellationToken);
 
+        var catalog = await CatalogSelection.LoadAsync(db, profileId, cancellationToken);
         var lineup = await LoadLiveBuildInputsAsync(
             db,
             profileId,
-            inputs.Select(x => new LineupProvider(x.Provider.ProviderId, x.Provider.IncludeVod, x.Provider.IncludeSeries, x.CatalogChannels)).ToList(),
+            inputs.Select(x => catalog.Apply(x.Provider, x.CatalogChannels)).ToList(),
             cancellationToken);
         var (selections, held, shared, anythingIncluded) = lineup;
         var channelIndex = BuildLineup(lineup, profileId);
@@ -1461,7 +1462,7 @@ public sealed class SnapshotBuilder(
             var groupName = channel.GroupTitle;
             var hasGroup = !string.IsNullOrWhiteSpace(groupName);
 
-            // Catalog content bypasses live channel mapping. The provider-level Movies/Series switches are the only gate.
+            // Catalog content bypasses live channel mapping. CatalogSelection has already applied the profile's choice.
             if (contentType == "vod" || contentType == "series")
             {
                 if ((contentType == "vod" && !includeVod) || (contentType == "series" && !includeSeries))
@@ -1576,6 +1577,13 @@ public sealed class SnapshotBuilder(
             foreach (var (_, channel, _, tvgIdOverride, displayNameOverride) in withoutNum)
             {
                 int? assignedNum = null;
+
+                // Movies and series can share a live group's name. They must not use up its channel numbers.
+                if (channel.ContentType is "vod" or "series")
+                {
+                    result.Add(BuildEntry(channel, outputName, null, profileId, providerId, tvgIdOverride, displayNameOverride));
+                    continue;
+                }
 
                 if (nextNum.HasValue)
                 {
@@ -2239,6 +2247,9 @@ public sealed class SnapshotBuilder(
                 .Union(db.SharedGroupProviderLinks
                     .Where(l => l.ProviderGroup.ProviderId == providerId)
                     .Select(l => l.ProviderGroupId))
+                .Union(db.ProfileCatalogGroupFilters
+                    .Where(l => l.ProviderGroup.ProviderId == providerId)
+                    .Select(l => l.ProviderGroupId))
                 .ToListAsync(cancellationToken)).ToHashSet(StringComparer.Ordinal);
 
             var groupIdsWithChannels = (await db.ProviderChannels
@@ -2293,7 +2304,7 @@ public sealed class SnapshotBuilder(
     /// Movies and series without a category are stored and published under a fixed one, so a build
     /// from the stored catalog keeps them. A live channel without a group stays without one.
     /// </summary>
-    private static string? CatalogGroupTitle(string? groupTitle, string contentType)
+    internal static string? CatalogGroupTitle(string? groupTitle, string contentType)
         => !string.IsNullOrWhiteSpace(groupTitle) ? groupTitle
             : contentType == "series" ? "Series"
             : contentType == "vod" ? "Movies"

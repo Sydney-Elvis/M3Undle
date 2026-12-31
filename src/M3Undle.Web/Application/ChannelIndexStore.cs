@@ -37,10 +37,10 @@ public static class ChannelIndexStore
         WriteIndented = false,
     };
 
-    // Per-snapshot cached index bytes (~19 MB for 798 k entries).
-    // Invalidated automatically when the snapshot ID changes.
-    private static string?           _cachedSnapId;
-    private static byte[]?           _cachedIndex;
+    // Cached index bytes of the snapshots used last (~19 MB for 798 k entries), newest last:
+    // one per profile being watched, so profiles in use don't evict each other on every request.
+    private const int MaxCachedIndexes = 4;
+    private static volatile (string SnapId, byte[] Index)[] _cachedIndexes = [];
     private static readonly SemaphoreSlim _idxLock = new(1, 1);
 
     // -------------------------------------------------------------------------
@@ -171,12 +171,12 @@ public static class ChannelIndexStore
         string idxPath,
         CancellationToken cancellationToken)
     {
-        if (_cachedSnapId == snapId && _cachedIndex is { } warm) return warm;
+        if (Array.Find(_cachedIndexes, x => x.SnapId == snapId).Index is { } warm) return warm;
 
         await _idxLock.WaitAsync(cancellationToken);
         try
         {
-            if (_cachedSnapId == snapId && _cachedIndex is { } cached) return cached;
+            if (Array.Find(_cachedIndexes, x => x.SnapId == snapId).Index is { } cached) return cached;
             if (!File.Exists(idxPath)) return null;
 
             // CancellationToken.None: load the full index so the cache is warm for
@@ -184,8 +184,7 @@ public static class ChannelIndexStore
             var bytes = await File.ReadAllBytesAsync(idxPath, CancellationToken.None);
             if (bytes.Length < HeaderSize) return null;
 
-            _cachedIndex  = bytes;
-            _cachedSnapId = snapId;
+            _cachedIndexes = [.. _cachedIndexes.TakeLast(MaxCachedIndexes - 1), (snapId, bytes)];
             return bytes;
         }
         finally

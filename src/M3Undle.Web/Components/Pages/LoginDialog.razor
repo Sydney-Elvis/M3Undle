@@ -1,0 +1,119 @@
+@using M3Undle.Web.Application
+@using M3Undle.Web.Contracts
+@inject LoginService Logins
+
+@* Creates or edits a login, then shows the addresses while the password is still known. *@
+
+<MudDialog Style="min-width:min(560px, 95vw)">
+    <DialogContent>
+        @if (_savedPassword is not null)
+        {
+            <MudAlert Severity="Severity.Success" Variant="Variant.Outlined" Dense="true" Class="mb-3">
+                Saved. Copy what the device needs now: the password can't be shown again.
+            </MudAlert>
+            <LoginAddresses Username="@_form.Username" Password="@_savedPassword" />
+        }
+        else
+        {
+            <MudStack Spacing="3">
+                @if (_error is not null)
+                {
+                    <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true">@_error</MudAlert>
+                }
+                <MudTextField @bind-Value="_form.Name" Label="Name" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true"
+                              AutoFocus="true" MaxLength="100" Placeholder="e.g. Kids TV" HelperText="Who or what uses it. Only you see it." />
+                <MudSelect T="string" @bind-Value="_form.ProfileId" Label="Profile" Variant="Variant.Outlined" Margin="Margin.Dense"
+                           HelperText="The lineup this login opens. The device can't choose another one.">
+                    @if (FollowsActive)
+                    {
+                        <MudSelectItem T="string" Value="@(string.Empty)">Follows the active profile</MudSelectItem>
+                    }
+                    @foreach (var profile in Profiles)
+                    {
+                        <MudSelectItem T="string" Value="@profile.ProfileId">@profile.Name@(profile.IsActive ? " (active)" : "")</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudTextField @bind-Value="_form.Username" Label="Username" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true"
+                              MaxLength="100" Placeholder="e.g. kids" InputMode="InputMode.text" />
+                <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Start">
+                    <MudTextField @bind-Value="_form.Password" Label="Password" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true"
+                                  MaxLength="100" autocomplete="off" Placeholder="@(Login is null ? null : "Leave empty to keep the current one")"
+                                  HelperText="At least 8 characters. Stored so that nobody can read it back." />
+                    <MudButton Variant="Variant.Outlined" Class="mt-1" OnClick="@(() => _form.Password = LoginService.GeneratePassword())">Generate</MudButton>
+                </MudStack>
+                <MudNumericField T="int?" @bind-Value="_form.MaxStreams" Label="Streams at once" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                 Min="0" Max="LoginService.MaxStreamLimit" Clearable="true"
+                                 Placeholder="@($"Default ({(DefaultMaxStreams == 0 ? "unlimited" : DefaultMaxStreams)})")"
+                                 HelperText="How many devices can play at the same time. 0 is unlimited, empty follows the default in Settings." />
+                @if (Login is not null)
+                {
+                    <MudSwitch T="bool" @bind-Value="_form.Enabled" Label="Enabled" Color="Color.Primary" />
+                }
+            </MudStack>
+        }
+    </DialogContent>
+    <DialogActions>
+        @if (_savedPassword is not null)
+        {
+            <MudSpacer />
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => MudDialog.Close())">Done</MudButton>
+        }
+        else
+        {
+            <MudButton Variant="Variant.Text" OnClick="@(() => MudDialog.Cancel())" Disabled="_saving">Cancel</MudButton>
+            <MudSpacer />
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync"
+                       Disabled="@(_saving || string.IsNullOrWhiteSpace(_form.Username) || (Login is null && (string.IsNullOrEmpty(_form.Password) || string.IsNullOrEmpty(_form.ProfileId))))">
+                @(_saving ? "Saving..." : Login is null ? "Create" : "Save")
+            </MudButton>
+        }
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public LoginDto? Login { get; set; }
+    [Parameter, EditorRequired] public List<ProfileStubDto> Profiles { get; set; } = [];
+
+    [Parameter] public int DefaultMaxStreams { get; set; }
+
+    private readonly SaveLoginRequest _form = new() { ProfileId = string.Empty };
+    private string? _savedPassword;
+    private string? _error;
+    private bool _saving;
+
+    private bool FollowsActive => Login is { ProfileId: null };
+
+    protected override void OnInitialized()
+    {
+        if (Login is null)
+            return;
+
+        _form.Name = Login.Name;
+        _form.Username = Login.Username;
+        _form.ProfileId = Login.ProfileId ?? string.Empty;
+        _form.Enabled = Login.Enabled;
+        _form.MaxStreams = Login.MaxStreams;
+    }
+
+    private async Task SaveAsync()
+    {
+        _saving = true;
+        try
+        {
+            _error = Login is null
+                ? (await Logins.CreateAsync(_form, CancellationToken.None)).Error
+                : await Logins.UpdateAsync(Login.LoginId, _form, CancellationToken.None);
+            if (_error is not null)
+                return;
+
+            _form.Username = _form.Username.Trim();
+            if (string.IsNullOrEmpty(_form.Password))
+                MudDialog.Close();
+            else
+                _savedPassword = _form.Password;
+        }
+        catch (Exception ex) { _error = $"Failed to save: {ex.Message}"; }
+        finally { _saving = false; }
+    }
+}

@@ -364,6 +364,8 @@ public static class ProviderApiEndpoints
         var profile = await db.Profiles.SingleOrDefaultAsync(x => x.ProfileId == profileId, cancellationToken);
         if (profile is null)
             return TypedResults.NotFound();
+        if (await LoginService.DescribeProfileUseAsync(db, profileId, cancellationToken) is { } inUse)
+            return TypedResults.Conflict(inUse);
 
         // Delete children of ProfileGroupFilters before the parent
         var filterIds = await db.ProfileGroupFilters

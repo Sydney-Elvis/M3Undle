@@ -100,7 +100,8 @@ public sealed class StreamRequestResolver(ApplicationDbContext db, ILogger<Strea
                 RemoteIp: RemoteIpAddressFormatter.Format(context.Connection.RemoteIpAddress),
                 TunerLimit: provider.MaxConcurrentStreams is > 0 ? provider.MaxConcurrentStreams : null,
                 ForceMpegTs: provider.ForceMpegTs,
-                PublishedChannelKey: hasBackups ? $"{access.Binding.ActiveProfileId}:{channelId}" : null));
+                PublishedChannelKey: hasBackups ? $"{access.Binding.ActiveProfileId}:{channelId}" : null,
+                Login: context.GetLogin()?.Name));
         }
 
         if (descriptors.Count == 0)

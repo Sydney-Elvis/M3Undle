@@ -807,7 +807,7 @@ public sealed class SnapshotHandlingTests
                 .OrderByDescending(x => x.CreatedUtc)
                 .FirstAsync();
             Assert.AreEqual(3, active2.ChannelCountPublished,
-                "Dormant catalog decisions must not silently exclude content after their UI is hidden.");
+                "A profile set to all categories publishes everything, whatever rows an early beta left behind.");
 
             await using (var db3 = fixture.CreateDbContext())
             {

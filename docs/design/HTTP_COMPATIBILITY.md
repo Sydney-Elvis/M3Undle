@@ -143,7 +143,7 @@ Explicit upstream HLS sources may be remuxed to MPEG-TS for the shared relay. Nu
 ### Xtream Codes API
 
 M3Undle exposes a compatible Xtream Codes API surface, enabling clients such as TiviMate,
-GSE Player, and IPTV Smarters to connect using the endpoint-security username and password.
+GSE Player, and IPTV Smarters to connect using a playback login's username and password.
 
 #### player_api.php
 
@@ -157,7 +157,8 @@ GSE Player, and IPTV Smarters to connect using the endpoint-security username an
 - `GET/POST /player_api.php?action=get_series[&category_id=N]` — series list
 
 Authentication is via query-string `username` and `password` parameters, matching the
-endpoint-security credentials configured in **Settings → Endpoint Security**.
+playback logins managed on the **Logins** page. When the login has a stream limit, `max_connections` is that limit
+and `active_cons` is what it is playing now; without a limit `max_connections` stays `1`.
 For security, `user_info.password` in `get_account_info` responses is always returned as an
 empty string (the credential is never reflected back in response payloads).
 

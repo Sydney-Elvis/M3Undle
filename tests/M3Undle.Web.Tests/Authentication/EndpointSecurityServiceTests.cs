@@ -86,7 +86,7 @@ public sealed class EndpointSecurityServiceTests
     }
 
     [TestMethod]
-    public async Task UpdateAsync_WhenMultipleCredentialsExist_ReturnsFail()
+    public async Task UpdateAsync_WhenMultipleLoginsExist_ChangesTheSwitchesButNoLogin()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
@@ -128,7 +128,20 @@ public sealed class EndpointSecurityServiceTests
             VirtualTunerId: null,
             XtreamCompatibilityEnabled: true), CancellationToken.None);
 
+        Assert.IsTrue(result.Succeeded, result.Error);
+        Assert.IsTrue(result.Settings.Enabled);
+        Assert.AreEqual(2, result.Settings.LoginCount);
+
+        result = await service.UpdateAsync(new UpdateEndpointSecurityCommand(
+            Enabled: true,
+            Username: "renamed",
+            Password: null,
+            ActiveProfileId: null,
+            VirtualTunerId: null,
+            XtreamCompatibilityEnabled: true), CancellationToken.None);
+
         Assert.IsFalse(result.Succeeded);
         Assert.IsTrue(result.Error!.Contains("Multiple", StringComparison.OrdinalIgnoreCase));
+        Assert.AreEqual("user-a", result.Settings.Username);
     }
 }

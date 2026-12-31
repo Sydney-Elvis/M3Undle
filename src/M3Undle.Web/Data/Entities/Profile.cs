@@ -10,6 +10,9 @@ public sealed class Profile
     public string MergeMode { get; set; } = string.Empty;
     public string? RefreshScheduleKindOverride { get; set; }
     public bool? RefreshStartupCatchupOverride { get; set; }
+    // 'all' | 'picked' | 'off' (CatalogModes)
+    public string MoviesMode { get; set; } = "all";
+    public string SeriesMode { get; set; } = "all";
     public DateTime CreatedUtc { get; set; }
     public DateTime UpdatedUtc { get; set; }
 

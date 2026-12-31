@@ -21,7 +21,7 @@ internal sealed class ClientEndpointAccessResolver(
                 return ClientAccessResolutionResult.Fail(ClientAccessFailureReason.NoActiveProfile);
 
             var fallbackCredential = new AccessCredential(
-                Id: "endpoint-auth-disabled",
+                Id: AccessCredential.AnonymousId,
                 Username: "anonymous",
                 PasswordHash: string.Empty,
                 Enabled: true,
@@ -51,7 +51,7 @@ internal sealed class ClientEndpointAccessResolver(
             return ClientAccessResolutionResult.Fail(ClientAccessFailureReason.MissingCredentials);
 
         var (username, password, transport) = credentials.Value;
-        var credential = await credentialValidator.ValidateAsync(username, password, cancellationToken);
+        var credential = await credentialValidator.ValidateAsync(username, password, LoginUse.From(context), cancellationToken);
         if (credential is null)
             return ClientAccessResolutionResult.Fail(ClientAccessFailureReason.InvalidCredentials);
 
