@@ -26,7 +26,7 @@ Use liveness to confirm that the process is running and readiness to confirm tha
 
 Authenticated JSON diagnostics for operators, requiring existing admin/UI authorization — not exposed through metrics-token authentication. Use these when investigating provider fetches, stream sharing, lineup publish history, or EPG source behavior; use `/metrics` (see [Metrics](metrics.md)) for time-series monitoring instead.
 
-If **UI Authentication** is disabled (the default — see [Security](../concepts/security.md)), these endpoints are open to anyone who can reach the server, and the plain `curl` examples below work as shown. If UI Authentication is enabled, they require a real authenticated session — pass your login cookie (e.g. `curl -b cookies.txt`, saved from a browser or a prior `curl -c cookies.txt` login request) rather than expecting a bare `curl` call to work.
+These endpoints need the [web UI sign-in](../concepts/security.md#web-ui-sign-in), so add your session to the examples below — pass your login cookie (e.g. `curl -b cookies.txt`, saved from a browser or a prior `curl -c cookies.txt` login request) rather than expecting a bare `curl` call to work.
 
 | Endpoint | Purpose |
 |---|---|
@@ -44,7 +44,7 @@ curl -s http://<host>:8080/api/admin/diagnostics/epg
 
 ## Notifications API
 
-`/api/v1/notifications` exposes the same operations as **Settings → Notifications**: reading and saving the Matrix and email methods, testing and enabling them, routing each notification, and retrying or dismissing history entries. It follows the same access rules as the web interface, so it is open when UI Authentication is disabled and requires an authenticated session when it is enabled. Every change must send an `X-Requested-With` header, and requests are rate limited. Secrets (the Matrix access token and SMTP password) are write-only and never returned. See [Administrator Notifications](../guides/notifications.md).
+`/api/v1/notifications` exposes the same operations as **Settings → Notifications**: reading and saving the Matrix and email methods, testing and enabling them, routing each notification, and retrying or dismissing history entries. It needs the web UI sign-in, like the rest of the API. Every change must send an `X-Requested-With` header, and requests are rate limited. Secrets (the Matrix access token and SMTP password) are write-only and never returned. See [Administrator Notifications](../guides/notifications.md).
 
 ### Test-mode RCA bundle
 

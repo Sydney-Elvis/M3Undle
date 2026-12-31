@@ -1,5 +1,7 @@
 using M3Undle.Web.Data;
 using M3Undle.Web.Data.Entities;
+using M3Undle.Web.Observability;
+using M3Undle.Web.Security;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -7,6 +9,9 @@ namespace M3Undle.Web.Application;
 
 public interface IHdHomeRunSettingsService
 {
+    /// <summary>The home-network address ranges, for running without a password.</summary>
+    const string PrivateNetworks = "10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\nfc00::/7\nfe80::/10";
+
     Task<HdhrSettingsState> GetSettingsAsync(CancellationToken ct = default);
     Task<HdhrSettingsUpdateResult> UpdateAsync(UpdateHdhrSettingsCommand command, CancellationToken ct = default);
     Task ClearRestartRequiredAsync(CancellationToken ct = default);
@@ -52,7 +57,8 @@ public sealed class HdHomeRunSettingsService(
             db.SiteSettings.Add(settings);
         }
 
-        var errors = Validate(command).ToArray();
+        var passwordRequired = command.PasswordRequired ?? settings.HdhrPasswordRequired;
+        var errors = Validate(command, passwordRequired).ToArray();
         if (errors.Length > 0)
         {
             var providerLimit = tunerCountResolver.QueryActiveProviderStreamLimit();
@@ -80,6 +86,7 @@ public sealed class HdHomeRunSettingsService(
         settings.HdhrSiliconDustDiscoveryEnabled = command.SiliconDustDiscoveryEnabled;
         settings.HdhrFriendlyName = string.IsNullOrWhiteSpace(command.FriendlyName) ? null : command.FriendlyName.Trim();
         settings.HdhrAllowedNetworks = string.IsNullOrWhiteSpace(command.AllowedNetworks) ? null : command.AllowedNetworks.Trim();
+        settings.HdhrPasswordRequired = passwordRequired;
 
         if (changed)
             settings.HdhrSettingsRestartRequired = true;
@@ -138,7 +145,8 @@ public sealed class HdHomeRunSettingsService(
             DiscoveryEnabled: settings.HdhrDiscoveryEnabled,
             SsdpEnabled: settings.HdhrSsdpEnabled,
             SiliconDustDiscoveryEnabled: settings.HdhrSiliconDustDiscoveryEnabled,
-            AllowedNetworks: settings.HdhrAllowedNetworks);
+            AllowedNetworks: settings.HdhrAllowedNetworks,
+            PasswordRequired: settings.HdhrPasswordRequired);
     }
 
     private HdhrSettingsSnapshot BuildAppliedSnapshot(int? providerLimit)
@@ -160,11 +168,19 @@ public sealed class HdHomeRunSettingsService(
             DiscoveryEnabled: runtime.DiscoveryEnabled,
             SsdpEnabled: runtime.SsdpEnabled,
             SiliconDustDiscoveryEnabled: runtime.SiliconDustDiscoveryEnabled,
-            AllowedNetworks: null);
+            AllowedNetworks: null,
+            PasswordRequired: true);
     }
 
-    private static IEnumerable<string> Validate(UpdateHdhrSettingsCommand command)
+    private static IEnumerable<string> Validate(UpdateHdhrSettingsCommand command, bool passwordRequired)
     {
+        var networks = HdhrNetworkFilter.Split(command.AllowedNetworks);
+        if (networks.FirstOrDefault(x => !ParsedIpNetwork.TryParse(x, out _)) is { } invalid)
+            yield return $"'{invalid}' is not a network. Use an address range such as 192.168.1.0/24.";
+        else if (!passwordRequired && networks.Length == 0)
+            yield return "Without a password, HDHomeRun needs the networks that may use it. Enter at least one.";
+        else if (!passwordRequired && networks.Any(x => x.EndsWith("/0", StringComparison.Ordinal)))
+            yield return "Without a password, HDHomeRun can't be open to every address. Enter your own networks.";
         if (command.TunerCountOverride is < 1 or > 32)
             yield return "Tuner count override must be between 1 and 32.";
         if (command.FriendlyName is { Length: > 0 } name && name.Trim().Length > 128)
@@ -204,7 +220,8 @@ public sealed record HdhrSettingsSnapshot(
     bool DiscoveryEnabled,
     bool SsdpEnabled,
     bool SiliconDustDiscoveryEnabled,
-    string? AllowedNetworks);
+    string? AllowedNetworks,
+    bool PasswordRequired);
 
 public sealed record HdhrSettingsState(
     HdhrSettingsSnapshot Saved,
@@ -220,7 +237,8 @@ public sealed record UpdateHdhrSettingsCommand(
     bool DiscoveryEnabled,
     bool SsdpEnabled,
     bool SiliconDustDiscoveryEnabled,
-    string? AllowedNetworks);
+    string? AllowedNetworks,
+    bool? PasswordRequired = null); // null leaves it as it is
 
 public sealed record HdhrSettingsUpdateResult(
     bool Succeeded,

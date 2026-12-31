@@ -1,3 +1,5 @@
+using M3Undle.Web.Application;
+
 namespace M3Undle.Web.Streaming.Models;
 
 public sealed record StreamSourceDescriptor(
@@ -18,7 +20,9 @@ public sealed record StreamSourceDescriptor(
     // channel share whichever source is playing, while limits still count per provider.
     string? PublishedChannelKey = null,
     // The name of the login that asked for it, or null when none is required.
-    string? Login = null)
+    string? Login = null,
+    // The published entry, to read the channel's sources again when this one fails. Set only when it has backups.
+    ChannelIndexEntry? Entry = null)
 {
     public ChannelSessionKey SessionKey => new(ProviderId, ProviderChannelId);
 }

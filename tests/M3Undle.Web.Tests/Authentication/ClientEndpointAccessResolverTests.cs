@@ -208,6 +208,7 @@ public sealed class ClientEndpointAccessResolverTests
     private sealed class StubEndpointSecurityService(bool enabled, EndpointBindingState? binding = null) : IEndpointSecurityService
     {
         public ValueTask<bool> IsEnabledAsync(CancellationToken cancellationToken) => ValueTask.FromResult(enabled);
+        public ValueTask<bool> IsHdhrLoginRequiredAsync(CancellationToken cancellationToken) => ValueTask.FromResult(enabled);
         public ValueTask<bool> IsXtreamEnabledAsync(CancellationToken cancellationToken) => ValueTask.FromResult(true);
 
         public Task<EndpointSecuritySettings> GetSettingsAsync(CancellationToken cancellationToken)

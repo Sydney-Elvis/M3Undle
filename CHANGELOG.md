@@ -6,9 +6,21 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 
 ## [Unreleased]
 
+> **⚠️ Breaking: passwords are now required.** The upgrade turns on the sign-in for the web UI **and** a login for playback, whatever they were set to. TVs and apps without a login stop playing. Do this after upgrading:
+>
+> 1. **Open the web UI.** If you never had a sign-in, it asks for a setup code. Run `docker logs m3undle` to find it, then choose your username and password.
+> 2. **Create a login for each TV or app** on the **Logins** page, and enter the addresses it shows on the device. A playback username and password you already used keeps working.
+> 3. **Plex, or another app that uses HDHomeRun?** Most can't send a password. Turn off **Require a login for HDHomeRun** under Settings, HDHomeRun.
+>
+> You can turn either password off again under Settings, Security. `M3UNDLE_AUTH_ENABLED=false` no longer does.
+
 ### Added
 
-- **A login for each TV or app.** Create them on the new **Logins** page. Each login opens one profile, so devices can have different channels at the same time. A login can be disabled on its own, shows when it was last used, and gives you the addresses to enter on the device. Logins only take effect while they are required, which is still off by default
+- **HDHomeRun has its own password switch**, for apps that can't send one. When it is off, only the networks under Allowed Networks get in, and everything else still needs a login
+- **The first administrator can be created in the web UI**, with a setup code from the log. Setting `M3UNDLE_ADMIN_PASSWORD` still works
+- **The web UI sign-in can be turned on and off under Settings, Security**, without a restart. Every page shows a warning while M3Undle runs without a password
+
+- **A login for each TV or app.** Create them on the new **Logins** page. Each login opens one profile, so devices can have different channels at the same time. A login can be disabled on its own, shows when it was last used, and gives you the addresses to enter on the device.
 - **A playback-only port**, so TVs can play away from home while the web UI stays private. Set `M3UNDLE_PLAYBACK_PORT`, then forward only that port or point your reverse proxy at it. It serves playlists, guides and streams, always needs a login, and has no web UI, API or HDHomeRun. It is off until you set it. See the new guides *Play Away From Home* and *Use a Reverse Proxy*
 - **A stream limit for each login**, so a shared password can't use up all your streams. Set it on the login, or set a default for every login under Settings, Security. 0 is unlimited, and that is the default. A device over the limit is refused and the ones already playing go on. Xtream apps are told the login's limit
 - **The Logins page shows who is watching**: what each login is playing, on which app and address, the last stream it was refused, and where it was last used. The Streams page shows the login of each client
@@ -17,7 +29,8 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 - **Shared groups.** Build a group of channels once, on the new **Shared Groups** page, and use it in any profile. A group has a name for you and a display name for viewers, so two profiles can both show "News" with different channels. It can hold channels from every provider, with their own numbers, names and backups, and can add new channels from linked provider groups. A profile leaves out channels from providers it doesn't use. Changing a group updates only the profiles that use it
 - **Save as shared group**, in a group's settings in Channel Mapping, turns a mapped or custom group into a shared one. The profile's numbers and stream URLs stay the same
 - **Groups can be put in order** by dragging them on the Profile page, and channels by dragging them in a shared group. This is the order Xtream and M3U players show. Channel numbers don't change
-- **Backup sources for live channels.** Use **Add backup** on a channel in Channel Mapping to choose backups from any provider linked to the profile, and put them in order. If the primary does not start, is at its stream limit or is cooling down, the next source plays through the same channel URL. This works for MPEG-TS and HLS playback. A stream that fails after it has started still only reconnects to the same source
+- **Backup sources for live channels.** Use **Add backup** on a channel in Channel Mapping to choose backups from any provider linked to the profile, and put them in order. If the primary does not start, is at its stream limit or is cooling down, the next source plays through the same channel URL. This works for MPEG-TS and HLS playback
+- **A backup also takes over while you watch.** When the source fails, playback continues with the next one on the same connection, usually within 8 seconds. Players keep going only if the backup has the same video and audio format; otherwise the stream ends and they have to tune again. Browser playback has no such limit
 - **Choose a profile's providers on the profile.** The Profile page can add, remove and reorder providers in one save, and New Profile can start with them. It says beforehand whether anything will be downloaded. There is an API endpoint for it too
 - API endpoints to list a profile's published channels and to read, search for and set their sources
 - **The order of a profile's providers can be changed** on its Profile page, or through the API. The first provider gets automatic channel numbers first. The new order is published by the next build or refresh
@@ -51,14 +64,19 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 
 ### Fixed
 
+- **Movies and episodes that the provider supplies as HLS now play from the M3U address.** They only worked through Xtream
 - **`M3Undle__ReverseProxy__TrustedProxies` and `TrustedNetworks` now work as documented**, as comma-separated lists. They were ignored, so behind an HTTPS proxy playlists contained `http://` addresses and every viewer had the proxy's address. An invalid value now stops startup with a message
 
 ### Security
 
+- **Passwords are required by default**, for the web UI and for playback. See the top of this release
+- **HDHomeRun's Allowed Networks now also covers tuning.** It only protected discovery and the lineup, although Settings said otherwise. A device outside your list that could still tune is now refused
 - **The HLS proxy only fetches addresses that came from a playlist.** Anyone who could play a channel could make M3Undle fetch any other address, including pages on your home network
 
 ### Upgrade notes
 
+- **Passwords are required after the upgrade.** See the top of this release
+- Scripts that turn off the playback login through the API must now send `confirmWithoutLogins: true`
 - Port `5004` serves the web UI as well as HDHomeRun, as it always has. Don't forward `5004` or `8080` to the internet
 - An existing playback username and password keep working and still follow the active profile. They are now managed on the **Logins** page
 - Live channels can get new numbers if their Auto-update group has the same name as a movie or series category

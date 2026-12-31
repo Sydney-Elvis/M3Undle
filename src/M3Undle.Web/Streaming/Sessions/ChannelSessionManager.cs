@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Data.Common;
 using M3Undle.Web.Application;
 using M3Undle.Web.Streaming.Configuration;
 using M3Undle.Web.Streaming.Models;
@@ -7,6 +8,8 @@ using M3Undle.Web.Observability;
 using M3Undle.Web.Streaming.Observability;
 using M3Undle.Web.Streaming.Subscribers;
 using M3Undle.Web.Streaming.Upstream;
+using M3Undle.Web.Streaming.Resolution;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 
@@ -27,6 +30,7 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
     private readonly IStreamChannelHealthProfileService _healthProfileService;
     private readonly IEventService _eventService;
     private readonly M3UndleMetrics? _metrics;
+    private readonly IServiceScopeFactory? _scopeFactory;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger<ChannelSessionManager> _logger;
     private readonly TimeProvider _timeProvider;
@@ -41,6 +45,7 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
     private Task? _hlsSweepTask;
     private const int DefaultAdmissionRetryAfterSeconds = 30;
     private static readonly TimeSpan JoinedSessionWaitMargin = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan NextSourceRetryDelay = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan DefaultHlsSlotTtl = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan DefaultHlsSlotSweepInterval = TimeSpan.FromSeconds(15);
 
@@ -59,8 +64,10 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
         ILoggerFactory loggerFactory,
         TimeProvider timeProvider,
         M3UndleMetrics? metrics = null,
-        IOptions<SourceFailoverOptions>? failoverOptions = null)
+        IOptions<SourceFailoverOptions>? failoverOptions = null,
+        IServiceScopeFactory? scopeFactory = null)
     {
+        _scopeFactory = scopeFactory;
         _failoverOptions = failoverOptions?.Value ?? new SourceFailoverOptions();
         _bufferOptions = bufferOptions.Value;
         _proxyOptions = proxyOptions.Value;
@@ -242,7 +249,8 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
                         _eventService,
                         _loggerFactory.CreateLogger<ChannelStreamSession>(),
                         RemoveIfClosedAsync,
-                        _metrics);
+                        _metrics,
+                        _failoverOptions);
 
                     _sessions[key] = session;
                     return session;
@@ -259,7 +267,8 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
         StreamSourceDescriptor source,
         IReadOnlyList<StreamSourceDescriptor>? candidates,
         HttpContext context,
-        CancellationToken ct)
+        CancellationToken ct,
+        ViewerPlayback? playback = null)
     {
         if (candidates is null)
         {
@@ -269,8 +278,152 @@ public sealed class ChannelSessionManager : IHostedService, IDisposable
 
         return await StartFirstSourceAsync(
             candidates,
-            async (session, candidate, waitCt) => new SourceAttachment(session, await session.AttachSubscriberAsync(context, waitCt), candidate),
+            async (session, candidate, waitCt) => new SourceAttachment(session, await session.AttachSubscriberAsync(context, waitCt, playback: playback), candidate),
             ct);
+    }
+
+    // Plays a channel to one viewer until it ends. When the source fails and the channel has backups, the next one
+    // continues the same response. Every source the viewer gets is passed to attached.
+    public async Task PlayAsync(
+        StreamSourceDescriptor source,
+        IReadOnlyList<StreamSourceDescriptor>? candidates,
+        HttpContext context,
+        Action<SourceAttachment> attached,
+        CancellationToken ct)
+    {
+        var playback = candidates is null ? null : new ViewerPlayback();
+        var attachment = await AttachAsync(source, candidates, context, ct, playback);
+        while (true)
+        {
+            attached(attachment);
+            await attachment.Subscriber.Completion;
+
+            if (playback is null
+                || attachment.Subscriber.DisconnectReason != SubscriberDisconnectReason.SourceLost
+                || await ContinueOnNextSourceAsync(candidates!, playback, context, ct) is not { } next)
+                return;
+
+            attachment = next;
+        }
+    }
+
+    private async Task<SourceAttachment?> ContinueOnNextSourceAsync(
+        IReadOnlyList<StreamSourceDescriptor> candidates,
+        ViewerPlayback playback,
+        HttpContext context,
+        CancellationToken ct)
+    {
+        // Without its tables another stream can't be joined to this one. Ending it lets the player tune again.
+        if (!playback.Splicer.CanContinue)
+            return null;
+
+        playback.Splicer.BeginSplice();
+        var lost = _timeProvider.GetTimestamp();
+        var isHdhr = StreamLogClassification.ClassifyRoute(context.Request.Path.Value) == StreamLogClassification.HdhrRoute;
+        while (true)
+        {
+            HlsSource? started;
+            using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                var keepalive = isHdhr ? Task.CompletedTask : SendKeepaliveAsync(context, waiting.Token);
+                try
+                {
+                    started = await StartNextSourceAsync(candidates, lost, ct);
+                }
+                finally
+                {
+                    // The next source writes to the same response, so this has to be finished first.
+                    await waiting.CancelAsync();
+                    await keepalive;
+                }
+            }
+
+            if (started is null)
+                return null;
+
+            using (started)
+            {
+                try
+                {
+                    var subscriber = await started.Session.AttachSubscriberAsync(context, ct, playback: playback);
+                    _logger.LogInformation(
+                        "'{DisplayName}' continues from provider {ProviderId} after {Seconds:F1}s.",
+                        started.Source.DisplayName, started.Source.ProviderId, _timeProvider.GetElapsedTime(lost).TotalSeconds);
+                    return new SourceAttachment(started.Session, subscriber, started.Source);
+                }
+                catch (Exception ex) when (CanTryNextSource(ex, ct))
+                {
+                    // It ended between starting and joining.
+                }
+            }
+        }
+    }
+
+    // Finds a source to go on with after one was lost at the given time. When all are down, cooling down or full, it
+    // keeps trying until the outage has lasted too long, and then returns null.
+    internal async Task<HlsSource?> StartNextSourceAsync(
+        IReadOnlyList<StreamSourceDescriptor> candidates, long lost, CancellationToken ct)
+    {
+        while (_timeProvider.GetElapsedTime(lost) < _reconnectOptions.OutageWindow)
+        {
+            try
+            {
+                return await StartForGeneratedHlsAsync(await ReadSourcesAgainAsync(candidates, ct), ct);
+            }
+            catch (StreamAdmissionException)
+            {
+                await Task.Delay(NextSourceRetryDelay, _timeProvider, ct);
+            }
+        }
+
+        _logger.LogWarning("'{DisplayName}' has no source left that plays.", candidates[0].DisplayName);
+        return null;
+    }
+
+    internal long GetTimestamp() => _timeProvider.GetTimestamp();
+
+    // Empty MPEG-TS packets, so the player doesn't give up on a silent connection.
+    private async Task SendKeepaliveAsync(HttpContext context, CancellationToken ct)
+    {
+        try
+        {
+            while (true)
+            {
+                // Never cancelled by ct: the web server closes the connection when a write is cancelled.
+                using var stalled = new CancellationTokenSource(_bufferOptions.WriteStallTimeout);
+                await context.Response.Body.WriteAsync(ChannelStreamSession.MpegTsNullPacket, stalled.Token);
+                await context.Response.Body.FlushAsync(stalled.Token);
+                await Task.Delay(ChannelStreamSession.MpegTsKeepaliveInterval, ct);
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidOperationException)
+        {
+            // The next source is ready, or the player has left.
+        }
+    }
+
+    // The channel's sources as they are now: hours may have passed since the viewer tuned in.
+    private async Task<IReadOnlyList<StreamSourceDescriptor>> ReadSourcesAgainAsync(
+        IReadOnlyList<StreamSourceDescriptor> candidates, CancellationToken ct)
+    {
+        if (_scopeFactory is null || candidates[0].Entry is null)
+            return candidates;
+
+        try
+        {
+            await using var scope = _scopeFactory.CreateAsyncScope();
+            var current = await scope.ServiceProvider.GetRequiredService<StreamRequestResolver>().ReadSourcesAsync(candidates[0], ct);
+            if (current.Count > 0)
+                return current;
+
+            throw new StreamAdmissionException(
+                "No source of this channel is enabled.", StreamAdmissionFailureKind.Cooldown, StatusCodes.Status503ServiceUnavailable);
+        }
+        catch (Exception ex) when (ex is DbException or DbUpdateException or InvalidOperationException)
+        {
+            _logger.LogWarning(ex, "The sources of '{DisplayName}' could not be read again.", candidates[0].DisplayName);
+            return candidates;
+        }
     }
 
     // Starts the first source that plays, for generated HLS to read from. Dispose the result once

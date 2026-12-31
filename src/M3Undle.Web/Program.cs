@@ -407,6 +407,7 @@ builder.Services.AddSingleton<HdHomeRunTunerCountResolver>();
 builder.Services.AddSingleton<HdHomeRunDeviceService>();
 builder.Services.AddHostedService<HdHomeRunDiscoveryService>();
 builder.Services.AddSingleton<ISiteSettingsService, SiteSettingsService>();
+builder.Services.AddSingleton<AdminSetup>();
 builder.Services.AddScoped<IAdaptiveLockoutService, AdaptiveLockoutService>();
 builder.Services.AddScoped<IEndpointSecurityService, EndpointSecurityService>();
 builder.Services.AddScoped<IStreamingSettingsService, StreamingSettingsService>();
@@ -685,8 +686,8 @@ app.Run();
 static async Task SeedAdminAccountIfNeededAsync(IServiceProvider services)
 {
     var env = services.GetRequiredService<EnvironmentVariableService>();
-    var authEnabled = IsFlagEnabled(env.GetValue("M3UNDLE_AUTH_ENABLED"));
-    if (!authEnabled) return;
+    var siteSettings = services.GetRequiredService<ISiteSettingsService>();
+    if (!await siteSettings.GetAuthenticationEnabledAsync()) return;
 
     await using var scope = services.CreateAsyncScope();
     var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
@@ -694,20 +695,31 @@ static async Task SeedAdminAccountIfNeededAsync(IServiceProvider services)
     var logger = services.GetRequiredService<ILogger<Program>>();
     var hasAnyUsers = await db.Users.AsNoTracking().AnyAsync();
 
-    var adminUser = env.GetValue("M3UNDLE_ADMIN_USER")?.Trim() ?? "admin";
+    if (string.Equals(env.GetValue("M3UNDLE_AUTH_ENABLED")?.Trim(), "false", StringComparison.OrdinalIgnoreCase))
+        logger.LogWarning("M3UNDLE_AUTH_ENABLED=false no longer opens the web UI. To run without a sign-in, turn it off in Settings, Security.");
+
+    var adminUser = env.GetValue("M3UNDLE_ADMIN_USER")?.Trim() is { Length: > 0 } configuredUser ? configuredUser : "admin";
     var resetRequested = IsFlagEnabled(env.GetValue("M3UNDLE_ADMIN_PASSWORD_RESET"));
 
     if (!hasAnyUsers)
     {
-        var adminPassword = env.GetValue("M3UNDLE_ADMIN_PASSWORD")?.Trim()
-            ?? throw new InvalidOperationException(
-                "M3UNDLE_ADMIN_PASSWORD must be set when M3UNDLE_AUTH_ENABLED=true and no admin account exists.");
+        var setup = services.GetRequiredService<AdminSetup>();
+        if (env.GetValue("M3UNDLE_ADMIN_PASSWORD")?.Trim() is not { Length: > 0 } adminPassword)
+        {
+            setup.LogCode();
+            return;
+        }
 
         var user = new ApplicationUser { UserName = adminUser, Email = adminUser, EmailConfirmed = true };
         var createResult = await userManager.CreateAsync(user, adminPassword);
         if (!createResult.Succeeded)
-            throw new InvalidOperationException(
-                $"Failed to create admin account: {string.Join(", ", createResult.Errors.Select(e => e.Description))}");
+        {
+            logger.LogError(
+                "The administrator could not be created from M3UNDLE_ADMIN_USER and M3UNDLE_ADMIN_PASSWORD: {Errors}",
+                string.Join(" ", createResult.Errors.Select(e => e.Description)));
+            setup.LogCode();
+            return;
+        }
 
         logger.LogInformation("Admin account created from environment variables.");
         return;

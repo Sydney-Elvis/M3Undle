@@ -3,8 +3,12 @@ namespace M3Undle.Web.Data.Entities;
 public sealed class SiteSettings
 {
     public int Id { get; set; }
-    public bool AuthenticationEnabled { get; set; }
-    public bool EndpointSecurityEnabled { get; set; }
+
+    /// <summary>The web UI and API need a sign-in. Off only when an administrator chose that.</summary>
+    public bool AuthenticationEnabled { get; set; } = true;
+
+    /// <summary>Playback needs a login. Off only when an administrator chose that.</summary>
+    public bool EndpointSecurityEnabled { get; set; } = true;
     public bool StreamingEnabled { get; set; } = true;
     public int StreamMaxConcurrentSessions { get; set; } = 50;
     public int StreamIdleGraceSeconds { get; set; } = 15;
@@ -44,6 +48,9 @@ public sealed class SiteSettings
     /// <summary>Streams at the same time for a login without its own limit. 0 is unlimited.</summary>
     public int LoginMaxStreams { get; set; }
     public string? HdhrAllowedNetworks { get; set; }
+
+    /// <summary>HDHomeRun needs a login too, while playback does. When off, only the allowed networks can connect.</summary>
+    public bool HdhrPasswordRequired { get; set; } = true;
 
     // Portable backup schedule — disabled by default until an operator opts in (see
     // .ai_docs/M3Undle_Backup_Restore_Implementation_Plan.md §6). Fixed weekly cadence only.

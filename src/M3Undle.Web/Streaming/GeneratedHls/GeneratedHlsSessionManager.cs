@@ -23,7 +23,10 @@ public sealed record GeneratedHlsSessionRequest(
     string? InternalRelaySecret = null,
     string? ParentStreamSessionId = null,
     string? RequestedRoute = null,
-    bool UpgradedFromTs = false);
+    bool UpgradedFromTs = false,
+    // Set for a channel with backups: its sources, and the address to read each of them from.
+    IReadOnlyList<StreamSourceDescriptor>? Candidates = null,
+    Func<ChannelSessionKey, string>? RelayUrl = null);
 
 public sealed record GeneratedHlsSessionHandle(
     string SessionId,
@@ -36,6 +39,8 @@ public sealed class GeneratedHlsSessionManager(
     StreamingRegistry registry,
     ILogger<GeneratedHlsSessionManager> logger) : IHostedService, IAsyncDisposable
 {
+    private const int MaxQuickExits = 3;
+    private static readonly TimeSpan QuickExit = TimeSpan.FromSeconds(10);
     private readonly GeneratedHlsOptions _options = options.Value;
     private readonly ConcurrentDictionary<string, GeneratedHlsSession> _sessions = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _lifetimeCts = new();
@@ -101,14 +106,7 @@ public sealed class GeneratedHlsSessionManager(
         Process process;
         try
         {
-            process = new Process
-            {
-                StartInfo = startInfo,
-                EnableRaisingEvents = true,
-            };
-
-            if (!process.Start())
-                throw new InvalidOperationException("FFmpeg process could not be started.");
+            process = StartProcess(startInfo);
         }
         catch (Exception ex)
         {
@@ -127,7 +125,8 @@ public sealed class GeneratedHlsSessionManager(
             request.AdmissionKey,
             request.ParentStreamSessionId,
             request.RequestedRoute,
-            request.UpgradedFromTs);
+            request.UpgradedFromTs,
+            request.Candidates);
 
         if (!_sessions.TryAdd(sessionId, session))
         {
@@ -139,11 +138,7 @@ public sealed class GeneratedHlsSessionManager(
 
         RetainParentStreamActivity(session);
 
-        var stderrPumpTask = PumpProcessStreamAsync(session, process.StandardError, isError: true, _lifetimeCts.Token);
-        var stdoutPumpTask = PumpProcessStreamAsync(session, process.StandardOutput, isError: false, _lifetimeCts.Token);
-        session.SetPumpTasks(stderrPumpTask, stdoutPumpTask);
-        ObservePumpTaskFailure(stderrPumpTask, session, "stderr");
-        ObservePumpTaskFailure(stdoutPumpTask, session, "stdout");
+        StartPumps(session, process);
 
         var ready = await WaitForManifestReadyAsync(session, ct);
         if (!ready)
@@ -163,7 +158,77 @@ public sealed class GeneratedHlsSessionManager(
             true,
             false,
             session.ManifestPath);
+        if (request is { Candidates: not null, RelayUrl: not null })
+            _ = FollowSourcesAsync(session, request, segmentPattern);
         return new GeneratedHlsSessionHandle(sessionId, manifestPath);
+    }
+
+    private static Process StartProcess(ProcessStartInfo startInfo)
+    {
+        var process = new Process
+        {
+            StartInfo = startInfo,
+            EnableRaisingEvents = true,
+        };
+
+        return process.Start() ? process : throw new InvalidOperationException("FFmpeg process could not be started.");
+    }
+
+    private void StartPumps(GeneratedHlsSession session, Process process)
+    {
+        var stderrPumpTask = PumpProcessStreamAsync(session, process.StandardError, isError: true, _lifetimeCts.Token);
+        var stdoutPumpTask = PumpProcessStreamAsync(session, process.StandardOutput, isError: false, _lifetimeCts.Token);
+        session.SetPumpTasks(stderrPumpTask, stdoutPumpTask);
+        ObservePumpTaskFailure(stderrPumpTask, session, "stderr");
+        ObservePumpTaskFailure(stdoutPumpTask, session, "stdout");
+    }
+
+    // FFmpeg ends when its source is lost. Starts it again on the next one, adding to the same playlist, so players
+    // carry on with the address they have.
+    private async Task FollowSourcesAsync(GeneratedHlsSession session, GeneratedHlsSessionRequest request, string segmentPattern)
+    {
+        var removed = session.Removed;
+        var quickExits = 0;
+        try
+        {
+            while (true)
+            {
+                var running = Stopwatch.StartNew();
+                await session.Process.WaitForExitAsync(removed);
+                quickExits = running.Elapsed < QuickExit ? quickExits + 1 : 0;
+                if (quickExits >= MaxQuickExits)
+                    break;
+
+                registry.UpsertSession(session.ToSnapshot());
+                using var next = await channelSessionManager.StartNextSourceAsync(
+                    request.Candidates!, channelSessionManager.GetTimestamp(), removed);
+                if (next is null)
+                    break;
+
+                var key = next.Source.SessionKey;
+                var startInfo = await BuildStartInfoAsync(
+                    request with { StreamUrl = request.RelayUrl!(key), AdmissionKey = key }, session.ManifestPath, segmentPattern, removed, isContinuing: true);
+                if (!session.TryReplaceProcess(() => StartProcess(startInfo), key, next.Session.SessionId))
+                    return;
+
+                RetainParentStreamActivity(session);
+                StartPumps(session, session.Process);
+                registry.UpsertSession(session.ToSnapshot());
+                logger.LogInformation(
+                    "Generated HLS session {SessionId} for '{DisplayName}' continues from provider {ProviderId}.",
+                    session.SessionId, session.DisplayName, key.ProviderId);
+            }
+        }
+        catch (OperationCanceledException) when (removed.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Generated HLS session {SessionId} could not continue.", session.SessionId);
+        }
+
+        await RemoveSessionAsync(session.SessionId, "process_exit");
     }
 
     private bool TryGetReusableSession(
@@ -410,6 +475,12 @@ public sealed class GeneratedHlsSessionManager(
         return true;
     }
 
+    public async Task TerminateAllAsync()
+    {
+        foreach (var sessionId in _sessions.Keys.ToArray())
+            await TryTerminateAsync(sessionId);
+    }
+
     private bool TryPrepareWorkDirectory()
     {
         var probeDirectory = Path.Combine(_options.Directory, $".write-test-{Guid.NewGuid():N}");
@@ -487,7 +558,8 @@ public sealed class GeneratedHlsSessionManager(
         GeneratedHlsSessionRequest request,
         string manifestPath,
         string segmentPattern,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool isContinuing = false)
     {
         var info = new ProcessStartInfo
         {
@@ -583,7 +655,7 @@ public sealed class GeneratedHlsSessionManager(
         info.ArgumentList.Add("-hls_delete_threshold");
         info.ArgumentList.Add(_options.DeleteThreshold.ToString(System.Globalization.CultureInfo.InvariantCulture));
         info.ArgumentList.Add("-hls_flags");
-        info.ArgumentList.Add("delete_segments+omit_endlist+independent_segments");
+        info.ArgumentList.Add("delete_segments+omit_endlist+independent_segments" + (isContinuing ? "+append_list+discont_start" : ""));
         info.ArgumentList.Add("-hls_segment_filename");
         info.ArgumentList.Add(segmentPattern);
         info.ArgumentList.Add(manifestPath);
@@ -746,7 +818,7 @@ public sealed class GeneratedHlsSessionManager(
                 .Select(x => new
                 {
                     x.SessionId,
-                    RemovalReason = x.Process.HasExited ? "process_exit" : (now - x.LastAccessUtc) > inactivity ? "inactivity_timeout" : null,
+                    RemovalReason = !x.FollowsSources && x.Process.HasExited ? "process_exit" : (now - x.LastAccessUtc) > inactivity ? "inactivity_timeout" : null,
                 })
                 .Where(x => x.RemovalReason is not null)
                 .ToArray();
@@ -761,6 +833,7 @@ public sealed class GeneratedHlsSessionManager(
         if (!_sessions.TryRemove(sessionId, out var session))
             return;
 
+        session.MarkRemoved();
         session.ReleaseParentActivityRetention();
 
         foreach (var client in session.RemoveAllClients())
@@ -1132,8 +1205,11 @@ public sealed class GeneratedHlsSessionManager(
         ChannelSessionKey? admissionKey = null,
         string? parentStreamSessionId = null,
         string? requestedRoute = null,
-        bool upgradedFromTs = false)
+        bool upgradedFromTs = false,
+        IReadOnlyList<StreamSourceDescriptor>? candidates = null)
     {
+        private readonly CancellationTokenSource _removed = new();
+        private readonly Lock _processSync = new();
         private long _lastAccessUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         private Task? _stderrPumpTask;
         private Task? _stdoutPumpTask;
@@ -1151,11 +1227,41 @@ public sealed class GeneratedHlsSessionManager(
 
         public string ManifestPath { get; } = manifestPath;
 
-        public Process Process { get; } = process;
+        // These change when a backup takes over.
+        public Process Process { get; private set; } = process;
 
-        public ChannelSessionKey? AdmissionKey { get; } = admissionKey;
+        public ChannelSessionKey? AdmissionKey { get; private set; } = admissionKey;
 
-        public string? ParentStreamSessionId { get; } = parentStreamSessionId;
+        public string? ParentStreamSessionId { get; private set; } = parentStreamSessionId;
+
+        // True when FFmpeg is started again after its source was lost, so its exit is not the end.
+        public bool FollowsSources { get; } = candidates is not null;
+
+        private string? PublishedChannelKey { get; } = candidates?[0].PublishedChannelKey;
+
+        public CancellationToken Removed => _removed.Token;
+
+        public void MarkRemoved()
+        {
+            lock (_processSync)
+                _removed.Cancel();
+        }
+
+        // Nothing is started once the session is removed, or it would never be stopped.
+        public bool TryReplaceProcess(Func<Process> start, ChannelSessionKey key, string parentStreamSessionId)
+        {
+            lock (_processSync)
+            {
+                if (_removed.IsCancellationRequested)
+                    return false;
+
+                // The old one has exited. It is not disposed, because another request may be reading its state.
+                Process = start();
+                AdmissionKey = key;
+                ParentStreamSessionId = parentStreamSessionId;
+                return true;
+            }
+        }
 
         public string? RequestedRoute { get; } = requestedRoute;
 
@@ -1174,6 +1280,12 @@ public sealed class GeneratedHlsSessionManager(
         {
             if (request.AdmissionKey is null || AdmissionKey is null)
                 return false;
+
+            // Viewers of a channel with backups share it whichever source it is on.
+            if (FollowsSources)
+                return PublishedChannelKey is not null
+                       && PublishedChannelKey == request.Candidates?[0].PublishedChannelKey
+                       && File.Exists(ManifestPath);
 
             if (Process.HasExited || !File.Exists(ManifestPath))
                 return false;
@@ -1345,7 +1457,7 @@ public sealed class GeneratedHlsSessionManager(
             ProviderId: AdmissionKey?.ProviderId ?? string.Empty,
             ProviderChannelId: AdmissionKey?.ProviderChannelId ?? string.Empty,
             DisplayName: DisplayName,
-            State: Process.HasExited ? SessionState.Faulted : SessionState.Live,
+            State: !Process.HasExited ? SessionState.Live : FollowsSources ? SessionState.Reconnecting : SessionState.Faulted,
             SubscriberCount: HlsClientCount,
             IsShared: HlsClientCount > 1,
             BufferUsedBytes: 0,

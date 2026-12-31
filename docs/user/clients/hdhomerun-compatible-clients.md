@@ -2,6 +2,9 @@
 
 M3Undle emulates an HDHomeRun network tuner so DVR applications — NextPVR, Jellyfin Live TV, Emby Live TV, Plex, Channels DVR — can consume your lineup as if it were a hardware tuner. See [HDHomeRun Compatibility](../concepts/hdhomerun-compatibility.md) for the device identity, discovery, and tuner-configuration concepts; this page covers Docker networking specifically.
 
+!!! important "Turn off the login for HDHomeRun first"
+    Most of these applications can't send a username and password. Without this step they get `401` and find no channels. See [Security → HDHomeRun](../concepts/security.md#hdhomerun).
+
 ## Option A — Manual add (recommended)
 
 The most reliable setup across all Docker networking modes and client applications. No discovery ports, no special networking.

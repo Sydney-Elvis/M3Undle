@@ -1,0 +1,99 @@
+@using M3Undle.Web.Application
+@using M3Undle.Web.Data
+@using Microsoft.EntityFrameworkCore
+@implements IDisposable
+@inject ISiteSettingsService SiteSettings
+@inject IServiceScopeFactory ScopeFactory
+@inject AppEventBus EventBus
+@inject NavigationManager Nav
+
+@* Shown on every page while M3Undle runs without a password, and while no TV can play because there is no login yet. *@
+
+@if (_uiOpen || _playbackOpen)
+{
+    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-4">
+        @if (_uiOpen && _playbackOpen)
+        {
+            <text>M3Undle runs without passwords: anyone who can reach it can watch and change everything.</text>
+        }
+        else if (_uiOpen)
+        {
+            <text>The web UI has no sign-in: anyone who can reach M3Undle can change everything.</text>
+        }
+        else
+        {
+            <text>Playback needs no login: anyone who can reach M3Undle can watch.</text>
+        }
+        @(" ")<MudLink Href="settings?section=security">Security settings</MudLink>
+    </MudAlert>
+}
+else if (_noLogin && !Nav.ToBaseRelativePath(Nav.Uri).StartsWith("logins", StringComparison.OrdinalIgnoreCase))
+{
+    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-4">
+        No TV or app can play yet, because playback needs a login and none is enabled. <MudLink Href="logins">Create a login</MudLink>
+    </MudAlert>
+}
+
+@code {
+    private bool _uiOpen;
+    private bool _playbackOpen;
+    private bool _noLogin;
+    private IDisposable? _subscription;
+    private readonly CancellationTokenSource _closed = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        Nav.LocationChanged += OnLocationChanged;
+        _ = ListenAsync(EventBus.Subscribe(out _subscription));
+        await LoadAsync();
+    }
+
+    private async Task ListenAsync(System.Threading.Channels.ChannelReader<AppEvent> events)
+    {
+        try
+        {
+            await foreach (var changed in events.ReadAllAsync(_closed.Token))
+            {
+                if (changed.Kind == AppEventKind.AccessChanged)
+                    await ReloadAsync();
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) => _ = ReloadAsync();
+
+    private async Task ReloadAsync()
+    {
+        try
+        {
+            await InvokeAsync(async () =>
+            {
+                await LoadAsync();
+                StateHasChanged();
+            });
+        }
+        catch (ObjectDisposedException) { }
+    }
+
+    private async Task LoadAsync()
+    {
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var playbackRequired = await scope.ServiceProvider.GetRequiredService<IEndpointSecurityService>().IsEnabledAsync(CancellationToken.None);
+        _uiOpen = !await SiteSettings.GetAuthenticationEnabledAsync();
+        _playbackOpen = !playbackRequired;
+        // A login needs a profile, so before the first one there is nothing to do about it yet.
+        _noLogin = playbackRequired
+            && await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>().Profiles.AnyAsync()
+            && !await scope.ServiceProvider.GetRequiredService<LoginService>().AnyEnabledAsync(CancellationToken.None);
+    }
+
+    public void Dispose()
+    {
+        Nav.LocationChanged -= OnLocationChanged;
+        _closed.Cancel();
+        _closed.Dispose();
+        _subscription?.Dispose();
+    }
+}

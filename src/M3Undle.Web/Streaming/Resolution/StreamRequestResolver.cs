@@ -75,34 +75,21 @@ public sealed class StreamRequestResolver(ApplicationDbContext db, ILogger<Strea
         // Assigned sources also cover a channel whose own provider channel has been deleted.
         var sources = assigned.Count > 0 ? assigned : [new ProviderChannelLookup(providerId, providerChannelId, streamUrl)];
 
-        var descriptors = new List<StreamSourceDescriptor>(sources.Count);
-        foreach (var source in sources)
-        {
-            var provider = await db.ProfileProviders
-                .AsNoTracking()
-                .Where(x => x.ProfileId == access.Binding.ActiveProfileId
-                            && x.ProviderId == source.ProviderId
-                            && x.Enabled
-                            && x.Provider.Enabled)
-                .Select(x => new { x.Provider.MaxConcurrentStreams, x.Provider.ForceMpegTs })
-                .FirstOrDefaultAsync(ct);
-            if (provider is null)
-                continue;
-
-            descriptors.Add(new StreamSourceDescriptor(
+        var descriptors = await DescribeSourcesAsync(
+            new StreamSourceDescriptor(
                 ProfileId: access.Binding.ActiveProfileId,
-                ProviderId: source.ProviderId,
-                ProviderChannelId: source.ProviderChannelId,
-                StreamUrl: source.StreamUrl,
+                ProviderId: providerId,
+                ProviderChannelId: providerChannelId,
+                StreamUrl: streamUrl,
                 DisplayName: entry.DisplayName,
                 RequestedRoute: context.Request.Path.Value ?? "/stream",
                 UserAgent: context.Request.Headers.UserAgent.ToString(),
                 RemoteIp: RemoteIpAddressFormatter.Format(context.Connection.RemoteIpAddress),
-                TunerLimit: provider.MaxConcurrentStreams is > 0 ? provider.MaxConcurrentStreams : null,
-                ForceMpegTs: provider.ForceMpegTs,
                 PublishedChannelKey: hasBackups ? $"{access.Binding.ActiveProfileId}:{channelId}" : null,
-                Login: context.GetLogin()?.Name));
-        }
+                Login: context.GetLogin()?.Name,
+                Entry: hasBackups ? entry : null),
+            sources,
+            ct);
 
         if (descriptors.Count == 0)
         {
@@ -127,6 +114,47 @@ public sealed class StreamRequestResolver(ApplicationDbContext db, ILogger<Strea
                 with { Candidates = hasBackups ? descriptors : null },
             _ => StreamResolveResult.SuccessDirect(entry),
         };
+    }
+
+    /// <summary>Reads the sources of a channel with backups again, for someone who is already watching it.</summary>
+    internal async Task<IReadOnlyList<StreamSourceDescriptor>> ReadSourcesAsync(StreamSourceDescriptor watched, CancellationToken ct)
+    {
+        var entry = watched.Entry ?? throw new ArgumentException("The channel has no backups.", nameof(watched));
+        var providerChannelId = (await ResolveProviderChannelAsync(entry, ct))?.ProviderChannelId ?? entry.ProviderChannelId ?? string.Empty;
+        var (_, sources) = await ReadSharedGroupSourcesAsync(entry, ct)
+            ?? await ReadAssignedSourcesAsync(watched.ProfileId, entry.ChannelId, providerChannelId, ct);
+        return await DescribeSourcesAsync(watched, sources, ct);
+    }
+
+    // One descriptor for each source whose provider is enabled for the profile.
+    private async Task<List<StreamSourceDescriptor>> DescribeSourcesAsync(
+        StreamSourceDescriptor channel, List<ProviderChannelLookup> sources, CancellationToken ct)
+    {
+        var descriptors = new List<StreamSourceDescriptor>(sources.Count);
+        foreach (var source in sources)
+        {
+            var provider = await db.ProfileProviders
+                .AsNoTracking()
+                .Where(x => x.ProfileId == channel.ProfileId
+                            && x.ProviderId == source.ProviderId
+                            && x.Enabled
+                            && x.Provider.Enabled)
+                .Select(x => new { x.Provider.MaxConcurrentStreams, x.Provider.ForceMpegTs })
+                .FirstOrDefaultAsync(ct);
+            if (provider is null)
+                continue;
+
+            descriptors.Add(channel with
+            {
+                ProviderId = source.ProviderId,
+                ProviderChannelId = source.ProviderChannelId,
+                StreamUrl = source.StreamUrl,
+                TunerLimit = provider.MaxConcurrentStreams is > 0 ? provider.MaxConcurrentStreams : null,
+                ForceMpegTs = provider.ForceMpegTs,
+            });
+        }
+
+        return descriptors;
     }
 
     // A shared group's channel has the group's backups, in every profile. Null when it is not from a shared group.

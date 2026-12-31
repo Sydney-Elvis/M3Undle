@@ -118,4 +118,4 @@ M3Undle tells Cloudflare not to store anything from this port. Don't add a cache
 
 ## The web UI
 
-The web UI can have its own name, sent to port `8080`. Don't open that name to the internet without protection in front of it, and turn on [UI Authentication](../concepts/security.md#ui-authentication).
+The web UI can have its own name, sent to port `8080`. Don't open that name to the internet without protection in front of it, and keep the [web UI sign-in](../concepts/security.md#web-ui-sign-in) on.

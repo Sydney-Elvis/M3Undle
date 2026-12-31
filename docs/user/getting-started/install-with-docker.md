@@ -71,13 +71,20 @@ docker compose up -d
 ## Finish setup in the web UI
 
 !!! important "A running container is not a configured M3Undle installation"
-    M3Undle does not include any channels or provider data. After the container starts, open the web UI at `http://<host>:8080` and sign in if you enabled UI authentication.
+    M3Undle does not include any channels or provider data. After the container starts, open the web UI at `http://<host>:8080`.
 
-Before M3Undle can publish a working lineup, you must:
+The first page asks for a **setup code**, so nobody else can take over your new install. It is in the log:
+
+```bash
+docker logs m3undle
+```
+
+Enter it and choose your administrator username and password. Then:
 
 1. **[Add a provider](add-first-provider.md)** — use your own playlist or Xtream account, or use the documented IPTV.org example for a credential-free test.
 2. **[Map the channels you want](create-first-lineup.md)** — new provider groups begin as unmapped.
 3. **Build Output** to publish the lineup.
+4. **Create a login for each TV or app** on the **Logins** page. It shows the addresses to enter on the device. Until there is a login, nothing can play. Plex and other HDHomeRun apps that can't send a login have [their own switch](../concepts/security.md#hdhomerun).
 
 Container health only confirms that the application started. Seeing channels and playing a stream confirms that you completed the initial configuration.
 
@@ -102,7 +109,7 @@ To keep the web UI away from your TVs, or to play away from home, turn on the op
       M3UNDLE_PLAYBACK_PORT: "8090"
 ```
 
-Then create a login for each TV on the **Logins** page. See [Play Away From Home](../guides/play-away-from-home.md), or [Use a Reverse Proxy](../guides/use-a-reverse-proxy.md) for a short HTTPS address.
+See [Play Away From Home](../guides/play-away-from-home.md), or [Use a Reverse Proxy](../guides/use-a-reverse-proxy.md) for a short HTTPS address.
 
 Keep `5004:5004` published if you plan to use any HDHomeRun-compatible client (NextPVR, Jellyfin Live TV, Emby Live TV, Plex).
 
@@ -161,8 +168,11 @@ docker compose up -d
 
 Database migrations run automatically on startup.
 
+!!! warning "Coming from v1.1.1 or older"
+    The web UI and playback now need a password, and the upgrade turns both on. TVs without a login stop playing. See [what to do](../concepts/security.md#upgrading-from-a-version-without-required-passwords).
+
 ## Continue setup
 
 **[Add the First Provider →](add-first-provider.md)**
 
-For advanced Docker options — authentication, HDHomeRun auto-discovery, encryption key rotation, and the full environment variable reference — see [Reference > Environment Variables](../reference/environment-variables.md) and [Reference > Docker Compose](../reference/docker-compose.md).
+For advanced Docker options — HDHomeRun auto-discovery, encryption key rotation, and the full environment variable reference — see [Reference > Environment Variables](../reference/environment-variables.md) and [Reference > Docker Compose](../reference/docker-compose.md).

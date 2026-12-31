@@ -29,13 +29,17 @@ curl http://<host>:8080/discover.json    # also works if only 8080 is published
 | M3U endpoint returns an empty playlist | No lineup has been published yet — see [Create the First Lineup/Profile](../getting-started/create-first-lineup.md), not a connection problem |
 | HDHomeRun client can't find M3Undle via auto-discovery | Open M3Undle's **HDHomeRun** page and use its **Discover JSON** URL for manual tuner entry — it works on whichever port(s) your deployment actually publishes, so don't assume 5004 specifically — see [LAN and Reverse-Proxy Problems](lan-and-reverse-proxy-problems.md) |
 
-## 3. Check endpoint security
+## 3. Check the login
 
-If **Settings → Security → Endpoint Credentials** has enforcement enabled, M3U/XMLTV/stream and Xtream endpoints require the configured credential. A client that isn't supplying the username/password will fail even though the server itself is reachable. This is separate from **UI Authentication**—see [Security](../concepts/security.md).
+Playback needs a login, and a client without one gets `401`. After an upgrade from v1.1.1 or older this is the most likely cause.
+
+Open the **Logins** page. Create a login if there is none for this device, and use the addresses the page shows. The page also shows when each login was last used and the last stream it was refused. The administrator's password doesn't work for playback.
+
+For HDHomeRun apps that can't send a login, such as Plex, see [Security → HDHomeRun](../concepts/security.md#hdhomerun). A `403` there means the device is not on the **Allowed Networks**.
 
 ## 4. Check Xtream-specific auth
 
-For Xtream-style clients (TiviMate, GSE Player, IPTV Smarters), confirm you're using the endpoint-security username/password, not a provider's own credentials — M3Undle presents its own Xtream-compatible API, separate from any upstream provider account.
+For Xtream-style clients (TiviMate, GSE Player, IPTV Smarters), confirm you're using a username and password from the **Logins** page, not a provider's own credentials — M3Undle presents its own Xtream-compatible API, separate from any upstream provider account.
 
 ## Still stuck
 

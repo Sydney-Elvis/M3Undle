@@ -136,6 +136,7 @@ public sealed class XmltvEndpointTests
 
             builder.ConfigureTestServices(services =>
             {
+                services.RunWithoutPasswords();
                 var dbDescriptor = services.SingleOrDefault(d => d.ServiceType == typeof(DbContextOptions<ApplicationDbContext>));
                 if (dbDescriptor != null)
                     services.Remove(dbDescriptor);

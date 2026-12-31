@@ -1,4 +1,5 @@
 using M3Undle.Web.Security;
+using M3Undle.Web.Streaming.Models;
 using M3Undle.Web.Streaming.Resolution;
 using M3Undle.Web.Streaming.Sessions;
 
@@ -7,6 +8,9 @@ namespace M3Undle.Web.Streaming.GeneratedHls;
 /// <summary>Opens a generated HLS session for a resolved channel, reading through its shared session.</summary>
 public static class GeneratedHlsStarter
 {
+    /// <summary>Marks a relay request whose reader is moved to a backup when the source fails.</summary>
+    public const string HasBackupsQuery = "backups";
+
     /// <summary>
     /// Returns null when HLS could not be started. When every source of a channel with backups failed,
     /// Retry-After is already set on the response.
@@ -54,12 +58,14 @@ public static class GeneratedHlsStarter
         {
             var streamUrl = source.StreamUrl;
             string? relaySecret = null;
+            Func<ChannelSessionKey, string>? relayUrl = null;
             if (parentSession is not null)
             {
-                var key = source.SessionKey;
                 var port = context.RequestServices.GetRequiredService<PlaybackPort>().InternalPort(context);
-                streamUrl =
-                    $"http://127.0.0.1:{port}/internal/relay/{Uri.EscapeDataString(key.ProviderId)}/{Uri.EscapeDataString(key.ProviderChannelId)}.ts";
+                var query = resolved.Candidates is null ? "" : $"?{HasBackupsQuery}=true";
+                relayUrl = key =>
+                    $"http://127.0.0.1:{port}/internal/relay/{Uri.EscapeDataString(key.ProviderId)}/{Uri.EscapeDataString(key.ProviderChannelId)}.ts{query}";
+                streamUrl = relayUrl(source.SessionKey);
                 relaySecret = context.RequestServices.GetRequiredService<InternalRelaySecretService>().Secret;
             }
 
@@ -72,7 +78,9 @@ public static class GeneratedHlsStarter
                     InternalRelaySecret: relaySecret,
                     ParentStreamSessionId: parentSession?.SessionId,
                     RequestedRoute: requestedRoute,
-                    UpgradedFromTs: upgradedFromTs),
+                    UpgradedFromTs: upgradedFromTs,
+                    Candidates: resolved.Candidates,
+                    RelayUrl: relayUrl),
                 ct);
         }
     }

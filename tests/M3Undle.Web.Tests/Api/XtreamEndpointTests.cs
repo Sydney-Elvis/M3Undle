@@ -263,6 +263,7 @@ public sealed class XtreamEndpointTests
 
             builder.ConfigureTestServices(services =>
             {
+                services.RunWithoutPasswords();
                 var dbDescriptor = services.SingleOrDefault(d => d.ServiceType == typeof(DbContextOptions<ApplicationDbContext>));
                 if (dbDescriptor is not null)
                     services.Remove(dbDescriptor);
@@ -320,6 +321,7 @@ public sealed class XtreamEndpointTests
 
             builder.ConfigureTestServices(services =>
             {
+                services.RunWithoutPasswords();
                 var dbDescriptor = services.SingleOrDefault(d => d.ServiceType == typeof(DbContextOptions<ApplicationDbContext>));
                 if (dbDescriptor is not null)
                     services.Remove(dbDescriptor);

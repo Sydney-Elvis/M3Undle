@@ -56,7 +56,7 @@ public static class CompatibilityEndpoints
         app.MapPlaybackEndpoints();
 
         // HDHomeRun tuning.
-        var client = app.MapClientSurface();
+        var client = app.MapHdhrSurface();
         client.MapGet("tune/{streamKey}", ServeStreamAsync);
         client.MapGet("tune/{streamKey}/{*tail}", ServeStreamAsync);
         client.MapGet("hdhr/tune/{streamKey}", ServeStreamAsync);
@@ -804,42 +804,45 @@ public static class CompatibilityEndpoints
                     return;
                 }
 
-                var attachment = await channelSessionManager.AttachAsync(
-                    resolved.SourceDescriptor, resolved.Candidates, context, cancellationToken);
-                var session = attachment.Session;
-                subscriber = attachment.Subscriber;
-                liveLease.TrackProgress(() => subscriber.BytesSent);
-                generatedHlsSessionManager.NotifyDirectClientActive(
-                    subscriber.RemoteIp,
-                    subscriber.UserAgent,
-                    session.SessionId,
-                    context.GetLogin());
-
-                if (tunerReservation is not null)
-                {
-                    subscriber.AttachHdhrDiagnostics(new HdhrSubscriberDiagnostics(
-                        tunerReservation.VirtualTunerId,
-                        tunerReservation.ReservationId,
-                        tunerReservation.StreamKey,
-                        context.Request.Path.Value ?? resolved.SourceDescriptor.RequestedRoute));
-                    tunerSessionRetention = session.RetainExternalActivity();
-                    hdHomeRunTunerManager.Activate(
-                        tunerReservation,
-                        subscriber,
-                        resolved.SourceDescriptor.DisplayName,
-                        tunerSessionRetention);
-                    tunerSessionRetention = null;
-                    logger.LogInformation(
-                        "HDHR tuner activated: tunerId={TunerId} reservationId={ReservationId} streamKey={StreamKey} channel={Channel} clientId={ClientId}",
-                        tunerReservation.VirtualTunerId,
-                        tunerReservation.ReservationId,
-                        tunerReservation.StreamKey,
-                        resolved.SourceDescriptor.DisplayName,
-                        subscriber.ClientId);
-                }
-
-                await subscriber.Completion;
+                await channelSessionManager.PlayAsync(
+                    resolved.SourceDescriptor, resolved.Candidates, context, OnAttached, cancellationToken);
                 return;
+
+                // Runs again when a backup takes over.
+                void OnAttached(SourceAttachment attachment)
+                {
+                    var session = attachment.Session;
+                    subscriber = attachment.Subscriber;
+                    liveLease.TrackProgress(() => subscriber.BytesSent);
+                    generatedHlsSessionManager.NotifyDirectClientActive(
+                        subscriber.RemoteIp,
+                        subscriber.UserAgent,
+                        session.SessionId,
+                        context.GetLogin());
+
+                    if (tunerReservation is not null)
+                    {
+                        subscriber.AttachHdhrDiagnostics(new HdhrSubscriberDiagnostics(
+                            tunerReservation.VirtualTunerId,
+                            tunerReservation.ReservationId,
+                            tunerReservation.StreamKey,
+                            context.Request.Path.Value ?? resolved.SourceDescriptor.RequestedRoute));
+                        tunerSessionRetention = session.RetainExternalActivity();
+                        hdHomeRunTunerManager.Activate(
+                            tunerReservation,
+                            subscriber,
+                            resolved.SourceDescriptor.DisplayName,
+                            tunerSessionRetention);
+                        tunerSessionRetention = null;
+                        logger.LogInformation(
+                            "HDHR tuner activated: tunerId={TunerId} reservationId={ReservationId} streamKey={StreamKey} channel={Channel} clientId={ClientId}",
+                            tunerReservation.VirtualTunerId,
+                            tunerReservation.ReservationId,
+                            tunerReservation.StreamKey,
+                            resolved.SourceDescriptor.DisplayName,
+                            subscriber.ClientId);
+                    }
+                }
             }
             catch (StreamAdmissionException ex)
             {
@@ -945,6 +948,10 @@ public static class CompatibilityEndpoints
                 entry.DisplayName,
                 resolved.SourceDescriptor?.ProviderId,
                 relaySlotReservation,
+                hlsProxyService,
+                resolved.SourceDescriptor is null
+                    ? null
+                    : $"{GetBaseUrl(context)}/hls/{Uri.EscapeDataString(streamKey)}/proxy".ApplyClientAccessQuery(context),
                 cancellationToken);
         }
     }
@@ -1250,7 +1257,11 @@ public static class CompatibilityEndpoints
             : $"{context.Request.Scheme}://{context.Request.Host}{pathBase}";
     }
 
-    private static async Task ServeDirectRelayAsync(
+    /// <summary>
+    /// Passes one provider file through. A movie whose file is an HLS playlist is rewritten instead, because its links are
+    /// relative to the provider. <paramref name="segmentProxyBase"/> is null when there is no provider to proxy through.
+    /// </summary>
+    internal static async Task ServeDirectRelayAsync(
         HttpContext context,
         ApplicationDbContext db,
         IHttpClientFactory httpClientFactory,
@@ -1259,6 +1270,8 @@ public static class CompatibilityEndpoints
         string displayName,
         string? providerId,
         ChannelSessionManager.RelaySlotReservation? relaySlotReservation,
+        HlsProxyService hlsProxyService,
+        string? segmentProxyBase,
         CancellationToken cancellationToken)
     {
         var provider = await ResolveProviderForDirectRelayAsync(db, context, providerId, cancellationToken);
@@ -1283,6 +1296,12 @@ public static class CompatibilityEndpoints
                 displayName,
                 (int)upstreamResponse.StatusCode,
                 upstreamResponse.Content.Headers.ContentType?.ToString() ?? "none");
+
+            if (segmentProxyBase is not null
+                && await hlsProxyService.TryServePlaylistAsync(context, client, upstreamResponse, segmentProxyBase, cancellationToken))
+            {
+                return;
+            }
 
             DirectRelayHttpHeaders.ApplyResponseHeaders(context.Response, upstreamResponse);
 
@@ -1399,8 +1418,11 @@ public static class CompatibilityEndpoints
 
     private static async Task<IResult> ServeDebugStreamResetAsync(
         ChannelSessionManager sessionManager,
+        GeneratedHlsSessionManager generatedHlsSessionManager,
         StreamingDiagnosticsStore diagnosticsStore)
     {
+        // First, because an HLS session opens its channel again when only the source ends.
+        await generatedHlsSessionManager.TerminateAllAsync();
         await sessionManager.ResetAllAsync();
         diagnosticsStore.Clear();
         return Results.Ok(new { cleared = true });
@@ -1556,7 +1578,8 @@ public static class CompatibilityEndpoints
 
         try
         {
-            var subscriber = await session.AttachSubscriberAsync(context, cancellationToken, isInternal: true);
+            var subscriber = await session.AttachSubscriberAsync(context, cancellationToken, isInternal: true,
+                hasBackups: context.Request.Query.ContainsKey(GeneratedHlsStarter.HasBackupsQuery));
             await subscriber.Completion;
         }
         catch (StreamAdmissionException ex)

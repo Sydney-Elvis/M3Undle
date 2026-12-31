@@ -198,11 +198,14 @@ security is disabled, any credentials in the path are accepted and the default p
 ## Authentication
 UI authentication and client endpoint authentication are independent:
 
-- UI auth (`M3UNDLE_AUTH_ENABLED`) controls access to the web UI and management APIs.
-- Endpoint auth is configured in the web UI (**Settings → Endpoint Security**) and stored in the database.
+- Both are on by default, and stored in the database. Turning either off through the API needs a confirmation field.
+- UI auth controls access to the web UI and management APIs. `M3UNDLE_AUTH_ENABLED=true` keeps it on; `false` has no effect.
+- Without an administrator, `/Account/Login` redirects to `/Account/Setup`, which needs the code from the log.
+- Endpoint auth uses the logins from the **Logins** page.
+- HDHR has its own switch for the login. When that is off, only `Allowed Networks` get in. The allow-list is checked before the login and covers discovery, lineup and tuning.
 - Endpoint auth settings also carry the HDHomeRun `Virtual Tuner ID` used for tuner-slot ownership.
 - When endpoint auth is enabled, M3U/XMLTV/stream/HDHR endpoints require stateless username/password access (no redirects, no session-cookie requirements).
-- When endpoint auth is disabled, endpoint behavior remains open as before.
+- When endpoint auth is disabled, these endpoints are open and serve the active profile.
 
 ### Playback-only port
 - `M3UNDLE_PLAYBACK_PORT` opens an extra port. Requests on it always need a login, whatever the endpoint auth setting is.

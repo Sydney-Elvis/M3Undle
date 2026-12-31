@@ -66,6 +66,7 @@ public sealed class HlsProxyEndpointSecurityTests
 
             builder.ConfigureTestServices(services =>
             {
+                services.RunWithoutPasswords();
                 var dbDescriptor = services.SingleOrDefault(d => d.ServiceType == typeof(DbContextOptions<ApplicationDbContext>));
                 if (dbDescriptor != null)
                     services.Remove(dbDescriptor);
@@ -121,6 +122,9 @@ public sealed class HlsProxyEndpointSecurityTests
     private sealed class StubEndpointSecurityService : IEndpointSecurityService
     {
         public ValueTask<bool> IsEnabledAsync(CancellationToken cancellationToken)
+            => ValueTask.FromResult(false);
+
+        public ValueTask<bool> IsHdhrLoginRequiredAsync(CancellationToken cancellationToken)
             => ValueTask.FromResult(false);
 
         public ValueTask<bool> IsXtreamEnabledAsync(CancellationToken cancellationToken)

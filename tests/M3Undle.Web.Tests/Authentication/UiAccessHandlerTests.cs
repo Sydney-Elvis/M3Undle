@@ -52,5 +52,7 @@ public sealed class UiAccessHandlerTests
     private sealed class StubSiteSettingsService(bool authenticationEnabled) : ISiteSettingsService
     {
         public ValueTask<bool> GetAuthenticationEnabledAsync() => ValueTask.FromResult(authenticationEnabled);
+        public bool AuthenticationForcedOn => false;
+        public Task SetAuthenticationEnabledAsync(bool enabled, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 }

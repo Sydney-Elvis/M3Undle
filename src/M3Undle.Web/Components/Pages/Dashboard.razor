@@ -494,7 +494,7 @@
                             @if (_endpointSecuritySettings is { Enabled: false } && EndpointUrlService.PlaybackPortNumber is null)
                             {
                                 <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true">
-                                    Logins are not required yet, so devices still get the active profile. <MudLink Href="logins">Require them under Logins</MudLink>
+                                    Logins are not required, so every device gets the active profile. <MudLink Href="logins">Require them under Logins</MudLink>
                                 </MudAlert>
                             }
                             <LoginAddresses Username="@logins[0].Username" ShowXtream="@(_endpointSecuritySettings?.XtreamCompatibilityEnabled != false)" />

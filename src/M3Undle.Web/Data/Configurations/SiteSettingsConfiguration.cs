@@ -108,6 +108,9 @@ public sealed class SiteSettingsConfiguration : IEntityTypeConfiguration<SiteSet
             .HasDefaultValue(0);
         builder.Property(s => s.HdhrAllowedNetworks)
             .HasColumnName("hdhr_allowed_networks");
+        builder.Property(s => s.HdhrPasswordRequired)
+            .HasColumnName("hdhr_password_required")
+            .HasDefaultValue(true);
         builder.Property(s => s.BackupScheduleEnabled)
             .HasColumnName("backup_schedule_enabled")
             .HasDefaultValue(false);
@@ -117,8 +120,8 @@ public sealed class SiteSettingsConfiguration : IEntityTypeConfiguration<SiteSet
         builder.HasData(new SiteSettings
         {
             Id = 1,
-            AuthenticationEnabled = false,
-            EndpointSecurityEnabled = false,
+            AuthenticationEnabled = true,
+            EndpointSecurityEnabled = true,
             StreamingEnabled = true,
             StreamMaxConcurrentSessions = 50,
             StreamIdleGraceSeconds = 15,
@@ -151,6 +154,7 @@ public sealed class SiteSettingsConfiguration : IEntityTypeConfiguration<SiteSet
             XtreamCompatibilityEnabled = true,
             LoginMaxStreams = 0,
             HdhrAllowedNetworks = null,
+            HdhrPasswordRequired = true,
             BackupScheduleEnabled = false,
             BackupLastRunUtc = null,
         });

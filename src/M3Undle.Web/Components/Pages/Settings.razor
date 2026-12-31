@@ -8,6 +8,7 @@
 @inject NavigationManager Nav
 @inject ISiteSettingsService SiteSettings
 @inject IEndpointSecurityService EndpointSecurity
+@inject AppEventBus EventBus
 @inject IStreamingSettingsService StreamingSettings
 @inject IApplicationRestartService ApplicationRestart
 @inject StreamingRegistry StreamingRegistry
@@ -195,20 +196,29 @@
                     Controls who can reach the M3Undle UI and its media endpoints.
                 </MudText>
 
-                @* UI Auth (read-only status) *@
-                <MudText Typo="Typo.subtitle1" Class="mb-2">UI Authentication</MudText>
+                @* UI sign-in *@
+                <MudText Typo="Typo.subtitle1" Class="mb-2">Web UI Sign-in</MudText>
                 @if (_uiAuthEnabled)
                 {
                     <MudAlert Severity="Severity.Success" Variant="Variant.Outlined" Dense="true" Class="mb-2">
-                        UI authentication is enabled. Users must log in to access the interface.
+                        The web UI and API need a sign-in.
+                        @if (SiteSettings.AuthenticationForcedOn)
+                        {
+                            <text>It can't be turned off here while <code>M3UNDLE_AUTH_ENABLED=true</code> is set.</text>
+                        }
                     </MudAlert>
+                    @if (!SiteSettings.AuthenticationForcedOn)
+                    {
+                        <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Error" OnClick="@(() => SetUiSignInAsync(false))">Run without a sign-in</MudButton>
+                    }
                 }
                 else
                 {
                     <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-2">
-                        UI authentication is <strong>disabled</strong> — the interface is open to anyone who can
-                        reach this server. Configure ASP.NET Core Identity to enable it.
+                        The web UI has <strong>no sign-in</strong>. Anyone who can reach this server can change everything,
+                        including your provider settings and the logins below.
                     </MudAlert>
+                    <MudButton Variant="Variant.Filled" Size="Size.Small" Color="Color.Primary" OnClick="@(() => SetUiSignInAsync(true))">Require a sign-in</MudButton>
                 }
 
                 <MudDivider Class="my-5" />
@@ -766,7 +776,7 @@
                     <MudText Typo="Typo.subtitle2" Class="mb-1">Network Access</MudText>
                     <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mb-2">
                         Restricts all HDHR access — discovery, lineup, and stream tuning — to these networks.
-                        Loopback is always allowed. Leave blank to allow all connections (only safe on a trusted LAN).
+                        Loopback is always allowed. Leave blank to allow all connections, which needs the login below.
                     </MudText>
                     <MudTextField @bind-Value="_hdhrAllowedNetworks"
                                   Label="Allowed Networks"
@@ -775,8 +785,22 @@
                                   Placeholder="192.168.1.0/24"
                                   Disabled="_hdhrDisabledByEnv"
                                   HelperText="One CIDR per line. Example: 192.168.1.0/24"
-                                  Class="mb-4"
+                                  Class="mb-2"
                                   Style="max-width:400px;" />
+                    <MudSwitch T="bool" Label="Require a login for HDHomeRun" Value="_hdhrPasswordRequired" ValueChanged="SetHdhrPasswordRequired"
+                               Color="Color.Primary" Disabled="@(_hdhrDisabledByEnv || !_endpointEnabled)" />
+                    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mb-2" Style="display:block;">
+                        @(_endpointEnabled
+                            ? "Many HDHomeRun apps, such as Plex and Jellyfin, can't send one. Turn it off for those."
+                            : "Playback needs no login at all now, so HDHomeRun doesn't either.")
+                    </MudText>
+                    @if (!_hdhrPasswordRequired && _endpointEnabled)
+                    {
+                        <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-2">
+                            Every device on the allowed networks can then watch the active profile, including TVs that have a login for another one.
+                            In Docker, visitors from outside can seem to be on a home network, so don't open this port to the internet.
+                        </MudAlert>
+                    }
 
                     @* Advanced *@
                     <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Default"
@@ -1461,6 +1485,7 @@
     private bool _hdhrIsStreamLimitEnforced;
     private string _hdhrResolvedBaseUrl = string.Empty;
     private string _hdhrAllowedNetworks = string.Empty;
+    private bool _hdhrPasswordRequired = true;
     private string? _hdhrError;
     private string? _hdhrSuccess;
     private bool _hdhrDisabledByEnv;
@@ -1896,6 +1921,18 @@
         }
     }
 
+    private async Task SetUiSignInAsync(bool required)
+    {
+        if (!required && await DialogService.ShowMessageBoxAsync("Run Without a Sign-in",
+                "Anyone who can reach M3Undle can then change everything, see your provider details and add logins. Do this only when nobody else can reach it.",
+                yesText: "Run Without a Sign-in", cancelText: "Cancel") != true)
+            return;
+
+        await SiteSettings.SetAuthenticationEnabledAsync(required, CancellationToken.None);
+        // A new page load, so every part of the page follows the change.
+        Nav.NavigateTo("settings?section=security", forceLoad: true);
+    }
+
     private async Task SaveEndpointSecurityAsync()
     {
         _savingEndpointSettings = true;
@@ -1904,6 +1941,15 @@
 
         try
         {
+            var turningOff = !_endpointEnabled && await EndpointSecurity.IsEnabledAsync(CancellationToken.None);
+            if (turningOff && await DialogService.ShowMessageBoxAsync("Play Without Logins",
+                    "Anyone who can reach M3Undle can then watch and see your lineup, HDHomeRun included. Every device gets the active profile, and stream limits per login stop working.",
+                    yesText: "Play Without Logins", cancelText: "Cancel") != true)
+            {
+                _endpointEnabled = true;
+                return;
+            }
+
             var result = await EndpointSecurity.UpdateAsync(new UpdateEndpointSecurityCommand(
                 Enabled: _endpointEnabled,
                 Username: null,
@@ -1911,7 +1957,8 @@
                 ActiveProfileId: null,
                 VirtualTunerId: string.IsNullOrWhiteSpace(_virtualTunerId) ? "hdhr-main" : _virtualTunerId.Trim(),
                 XtreamCompatibilityEnabled: _xtreamEnabled,
-                DefaultMaxStreams: _defaultMaxStreams), CancellationToken.None);
+                DefaultMaxStreams: _defaultMaxStreams,
+                ConfirmWithoutLogins: turningOff), CancellationToken.None);
 
             if (!result.Succeeded)
             {
@@ -1925,6 +1972,7 @@
             _xtreamEnabled = result.Settings.XtreamCompatibilityEnabled;
             _virtualTunerId = string.IsNullOrWhiteSpace(result.Settings.VirtualTunerId) ? "hdhr-main" : result.Settings.VirtualTunerId;
             _endpointSuccess = "Playback settings saved.";
+            EventBus.Publish(AppEventKind.AccessChanged);
         }
         catch (Exception ex)
         {
@@ -1989,7 +2037,8 @@
                 DiscoveryEnabled: _hdhrDiscoveryEnabled,
                 SsdpEnabled: _hdhrSsdpEnabled,
                 SiliconDustDiscoveryEnabled: _hdhrSiliconDustDiscoveryEnabled,
-                AllowedNetworks: string.IsNullOrWhiteSpace(_hdhrAllowedNetworks) ? null : _hdhrAllowedNetworks.Trim()), CancellationToken.None);
+                AllowedNetworks: string.IsNullOrWhiteSpace(_hdhrAllowedNetworks) ? null : _hdhrAllowedNetworks.Trim(),
+                PasswordRequired: _hdhrPasswordRequired), CancellationToken.None);
 
             if (!result.Succeeded)
             {
@@ -2003,7 +2052,7 @@
                 ? "HDHR settings saved. Restart M3Undle to apply them."
                 : result.RestartRequired
                     ? "No changes detected. A restart is still pending from a previous save."
-                    : "No HDHR setting changes were detected.";
+                    : "HDHR settings saved.";
         }
         catch (Exception ex)
         {
@@ -2030,6 +2079,14 @@
         _hdhrIsStreamLimitEnforced = settings.IsStreamLimitEnforced;
         _hdhrResolvedBaseUrl = settings.ResolvedBaseUrl;
         _hdhrAllowedNetworks = settings.AllowedNetworks ?? string.Empty;
+        _hdhrPasswordRequired = settings.PasswordRequired;
+    }
+
+    private void SetHdhrPasswordRequired(bool required)
+    {
+        _hdhrPasswordRequired = required;
+        if (!required && string.IsNullOrWhiteSpace(_hdhrAllowedNetworks))
+            _hdhrAllowedNetworks = IHdHomeRunSettingsService.PrivateNetworks;
     }
 
     private async Task LoadGenHlsSettingsAsync()

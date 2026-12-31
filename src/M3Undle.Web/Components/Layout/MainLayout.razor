@@ -92,6 +92,10 @@
 
     <MudMainContent>
         <MudContainer MaxWidth="MaxWidth.False" Class="pa-6">
+            @if (_canViewEvents)
+            {
+                <AccessNotice />
+            }
             @if (CurrentSetupStep != SetupStep.None)
             {
                 <MudAlert Severity="Severity.Warning" Variant="Variant.Filled" Class="mb-4" Icon="@SetupBannerIcon">

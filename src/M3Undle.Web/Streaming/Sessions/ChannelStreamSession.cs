@@ -17,6 +17,7 @@ public sealed class ChannelStreamSession : IAsyncDisposable
     private readonly BufferOptions _bufferOptions;
     private readonly StreamProxyOptions _proxyOptions;
     private readonly ReconnectOptions _reconnectOptions;
+    private readonly SourceFailoverOptions _failoverOptions;
     private readonly UpstreamStreamConnector _upstreamConnector;
     private readonly UpstreamFailureStrikeStore _strikeStore;
     private readonly StreamingRegistry _registry;
@@ -35,8 +36,8 @@ public sealed class ChannelStreamSession : IAsyncDisposable
     private readonly string _sessionId = Guid.NewGuid().ToString("N");
     private readonly DateTimeOffset _startedUtc = DateTimeOffset.UtcNow;
     private readonly TimeSpan _idleGrace;
-    private static readonly TimeSpan MpegTsKeepaliveInterval = TimeSpan.FromMilliseconds(500);
-    private static readonly byte[] MpegTsNullPacket = CreateMpegTsNullPacket();
+    internal static readonly TimeSpan MpegTsKeepaliveInterval = TimeSpan.FromMilliseconds(500);
+    internal static readonly byte[] MpegTsNullPacket = CreateMpegTsNullPacket();
 
     private StreamSourceDescriptor _source;
     private SessionState _state = SessionState.Initializing;
@@ -119,6 +120,8 @@ public sealed class ChannelStreamSession : IAsyncDisposable
     private bool _recoverySkipPreciseTrimPhase;
     private CancellationTokenSource? _idleCts;
     private string? _lastIdleGraceRemoteIp;
+    private static readonly TimeSpan OneSecond = TimeSpan.FromSeconds(1);
+    private readonly List<DateTimeOffset> _recentDrops = [];
 
     public ChannelStreamSession(
         StreamSourceDescriptor source,
@@ -134,8 +137,10 @@ public sealed class ChannelStreamSession : IAsyncDisposable
         IEventService eventService,
         ILogger<ChannelStreamSession> logger,
         Func<ChannelSessionKey, ChannelStreamSession, Task> onClosed,
-        M3UndleMetrics? metrics = null)
+        M3UndleMetrics? metrics = null,
+        SourceFailoverOptions? failoverOptions = null)
     {
+        _failoverOptions = failoverOptions ?? new SourceFailoverOptions();
         _source = source;
         _bufferOptions = bufferOptions;
         _proxyOptions = proxyOptions;
@@ -204,7 +209,9 @@ public sealed class ChannelStreamSession : IAsyncDisposable
     public async Task<SubscriberConnection> AttachSubscriberAsync(
         HttpContext context,
         CancellationToken requestCt,
-        bool isInternal = false)
+        bool isInternal = false,
+        ViewerPlayback? playback = null,
+        bool hasBackups = false)
     {
         BeginSubscriberAttach();
 
@@ -226,7 +233,9 @@ public sealed class ChannelStreamSession : IAsyncDisposable
                 queueCapacity: _bufferOptions.SubscriberQueueCapacity,
                 writeStallTimeout: _bufferOptions.WriteStallTimeout,
                 onCompleted: (s, reason) => RemoveSubscriberAsync(s, reason),
-                isInternal: isInternal);
+                isInternal: isInternal,
+                playback: playback,
+                hasBackups: hasBackups);
 
             SubscriberConnection[] supersededSubscribers;
             lock (_gate)
@@ -435,13 +444,16 @@ public sealed class ChannelStreamSession : IAsyncDisposable
                     PublishSnapshots();
 
                     using var startupCts = CancellationTokenSource.CreateLinkedTokenSource(_sessionCts.Token);
-                    if (IsStartingBounded)
-                        startupCts.CancelAfter(_source.StartupBudget!.Value);
+                    // A reconnect has a limit only when viewers could be moved to a backup instead.
+                    var budget = IsStartingBounded ? _source.StartupBudget
+                        : reconnectAttempt > 0 && HasViewersWithBackups ? _failoverOptions.SwitchAfter
+                        : (TimeSpan?)null;
+                    if (budget is { } limit)
+                        startupCts.CancelAfter(limit);
 
-                    // The limit is for starting only; a reconnect has none.
-                    var source = IsStartingBounded ? _source : _source with { StartupBudget = null };
+                    var source = _source with { StartupBudget = budget };
                     await using var upstream = await _upstreamConnector.ConnectAsync(source, _currentRecoveryPolicy, startupCts.Token);
-                    var media = IsStartingBounded
+                    var media = budget is not null
                         ? await StartupMediaValidator.ValidateAsync(upstream.Stream, startupCts.Token)
                         : upstream.Stream;
                     _lastUpstreamStatusCode = upstream.StatusCode;
@@ -515,6 +527,9 @@ public sealed class ChannelStreamSession : IAsyncDisposable
                             _sessionCts.Token);
                     }
 
+                    if (recoveredAttempt > 0)
+                        _recentDrops.Add(DateTimeOffset.UtcNow);
+
                     reconnectAttempt = 0;
                     outageStartedUtc = null;
                     if (!_recoveryOutputHoldActive)
@@ -570,6 +585,9 @@ public sealed class ChannelStreamSession : IAsyncDisposable
                         await FailStartupAsync(kind, ex);
                         break;
                     }
+
+                    if (await MoveViewersToBackupsAsync(kind, ex))
+                        break;
 
                     if (ShouldCooldownImmediately(kind))
                     {
@@ -659,6 +677,8 @@ public sealed class ChannelStreamSession : IAsyncDisposable
                     }
 
                     var delay = GetReconnectDelay(reconnectAttempt);
+                    if (delay > OneSecond && HasViewersWithBackups)
+                        delay = OneSecond;
                     RecordDiagnostic(
                         StreamDiagnosticEventKind.ReconnectScheduled,
                         upstreamFailureKind: kind,
@@ -1014,7 +1034,8 @@ public sealed class ChannelStreamSession : IAsyncDisposable
 
     private TimeSpan ResolveCurrentStallTimeout()
     {
-        if (!IsMpegTsRelay())
+        // A silent source is left early when there is a backup, whatever content type the provider gives.
+        if (!IsMpegTsRelay() && !HasViewersWithBackups)
             return _reconnectOptions.ReadStallTimeout;
 
         // Issue #96: FFmpeg relay (clean remux / HLS->TS) reconnects to the provider
@@ -1996,6 +2017,8 @@ public sealed class ChannelStreamSession : IAsyncDisposable
         _state = state;
     }
 
+    private bool HasViewersWithBackups => _subscribers.Any(x => x.Value.HasBackups);
+
     private bool IsStartingBounded
         => _source.StartupBudget is not null && !_headersReadyTcs.Task.IsCompleted;
 
@@ -2024,6 +2047,56 @@ public sealed class ChannelStreamSession : IAsyncDisposable
         // counts against a stream limit when the next source is admitted.
         await _onClosed(Key, this);
         _headersReadyTcs.TrySetException(new UpstreamConnectException("Source did not start.", kind, _lastUpstreamStatusCode, ex));
+    }
+
+    // Lets go of the viewers that have a backup once this source has had its chance to come back. Returns true when
+    // nobody is left, so this session can end. Viewers of the same source without a backup stay and keep waiting.
+    private async Task<bool> MoveViewersToBackupsAsync(UpstreamFailureKind kind, Exception ex)
+    {
+        var moving = _subscribers.Values.Where(x => x.HasBackups).ToArray();
+        if (moving.Length == 0)
+            return false;
+
+        var now = DateTimeOffset.UtcNow;
+        _recentDrops.RemoveAll(x => now - x > TimeSpan.FromMinutes(1));
+        var silence = now - (_lastUpstreamByteUtc ?? _startedUtc);
+        var isHopeless = IsFatal(kind)
+            || ShouldCooldownImmediately(kind)
+            // It was already silent for the whole stall timeout, or let a reconnect time out.
+            || kind == UpstreamFailureKind.TimeoutOrStall
+            || silence >= _failoverOptions.SwitchAfter
+            || _recentDrops.Count >= _failoverOptions.MaxDropsPerMinute;
+        if (!isHopeless)
+            return false;
+
+        // Keeps the source from being picked again straight away.
+        var cooldown = ResolveCooldownDuration(kind, ex);
+        _lastCooldownSeconds = cooldown.TotalSeconds;
+        _strikeStore.RecordStrike(Key, cooldown);
+        RecordDiagnostic(
+            StreamDiagnosticEventKind.CooldownRecorded,
+            upstreamFailureKind: kind,
+            httpStatusCode: _lastUpstreamStatusCode,
+            cooldownSeconds: cooldown.TotalSeconds,
+            message: $"Source lost. Moving {moving.Length} viewer(s) to a backup.");
+        _logger.LogWarning(
+            "'{DisplayName}' lost its source on {ProviderId} ({FailureKind}) after {Silence:F1}s without data. Moving {Count} viewer(s) to a backup.",
+            _source.DisplayName, _source.ProviderId, kind, silence.TotalSeconds, moving.Length);
+        await PublishUnstableProviderEventAsync($"The stream failed ({kind}), so viewers were moved to a backup.");
+
+        var everyoneMoves = _pendingSubscriberAttaches == 0 && _subscribers.Values.All(x => x.HasBackups);
+        if (everyoneMoves)
+        {
+            MarkPendingStopTrigger("moved_to_backup");
+            SetState(SessionState.Faulted);
+            // Leave the manager first, so this source no longer counts against a stream limit.
+            await NotifyClosedAsync();
+        }
+
+        // Read again: nobody can join after the session has left the manager, but someone may have just before.
+        foreach (var subscriber in _subscribers.Values.Where(x => x.HasBackups).ToArray())
+            await subscriber.CompleteAsync(SubscriberDisconnectReason.SourceLost);
+        return everyoneMoves;
     }
 
     private bool IsFatal(UpstreamFailureKind kind)

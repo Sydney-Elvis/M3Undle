@@ -10,7 +10,7 @@ The normal ports, `8080` and `5004`, both serve the web UI. **Never open either 
 | Xtream apps | API, metrics and health checks |
 | Live channels, movies and series | HDHomeRun |
 
-- **A login is always required**, even if logins are not required on the other ports. The login decides which profile the device gets, so one port is enough for every TV.
+- **A login is always required**, even if you turned that off for the other ports. The login decides which profile the device gets, so one port is enough for every TV.
 - HDHomeRun is left out because most of its clients can't sign in.
 
 ## Turn it on
@@ -54,4 +54,4 @@ Playback addresses contain the username and password, and plain HTTP sends them 
 - Let M3Undle generate the password.
 - Give every device its own login, so you can disable one without affecting the others. This also goes for a website that sets up a TV app, because it may store the login.
 - Set a stream limit on each login. Every viewer away from home uses your upload bandwidth and one of your provider's streams.
-- Turn on [UI Authentication](../concepts/security.md#ui-authentication) as well. It protects the web UI from other devices on your network.
+- Keep the [web UI sign-in](../concepts/security.md#web-ui-sign-in) on. It protects the web UI from other devices on your network.

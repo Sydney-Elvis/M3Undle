@@ -46,8 +46,8 @@ if (File.Exists(flagFile))
         "segment"u8.ToArray());
 }
 
-// Hold until the test kills the process.
-await Task.Delay(Timeout.Infinite);
+// Hold until the test kills the process, or as long as the test asks, like FFmpeg does until its input ends.
+await Task.Delay(int.TryParse(GetQueryValue(inputUrl, "exitAfterMs"), out var exitAfterMs) ? exitAfterMs : Timeout.Infinite);
 return 0;
 
 static async Task<int> RunRelayModeAsync(string[] args)

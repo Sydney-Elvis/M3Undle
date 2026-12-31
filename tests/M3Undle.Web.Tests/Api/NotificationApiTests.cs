@@ -340,6 +340,7 @@ public sealed class NotificationApiTests
 
             builder.ConfigureTestServices(services =>
             {
+                services.RunWithoutPasswords();
                 var descriptor = services.SingleOrDefault(d => d.ServiceType == typeof(DbContextOptions<ApplicationDbContext>));
                 if (descriptor is not null)
                     services.Remove(descriptor);

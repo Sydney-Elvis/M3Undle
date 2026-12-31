@@ -5,6 +5,7 @@
 @using M3Undle.Web.Streaming.Observability
 @inject LoginService LoginStore
 @inject IEndpointSecurityService EndpointSecurity
+@inject AppEventBus EventBus
 @inject EndpointUrlService Urls
 @inject ProfilesPageService ProfilesService
 @inject IDialogService DialogService
@@ -47,7 +48,7 @@ else
                     }
                     else
                     {
-                        <b>Logins are not required, so they have no effect yet.</b> <text>Every device gets the active profile, whatever it signs in with.</text>
+                        <b>Logins are not required, so they have no effect.</b> <text>Every device gets the active profile, whatever it signs in with.</text>
                     }
                     Once they are required, a device without a login stops working, HDHomeRun clients included.
                 </div>
@@ -58,14 +59,14 @@ else
             </MudStack>
         </MudAlert>
     }
-    else if (!_logins.Any(x => x.Enabled))
+    else if (_logins.Count > 0 && !_logins.Any(x => x.Enabled))
     {
         <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Class="mb-4">No login is enabled, so no device can play anything.</MudAlert>
     }
 
     @if (_logins.Count == 0)
     {
-        <MudAlert Severity="Severity.Info" Variant="Variant.Outlined">No logins yet. Create one for each TV or app.</MudAlert>
+        <MudAlert Severity="Severity.Info" Variant="Variant.Outlined">No logins yet. Create one for each TV or app; until then none can play. HDHomeRun apps that can't send a login have their own switch in <MudLink Href="settings?section=hdhr">Settings</MudLink>.</MudAlert>
     }
     else
     {
@@ -268,6 +269,7 @@ else
                 new UpdateEndpointSecurityCommand(true, null, null, null, null, current.XtreamCompatibilityEnabled), CancellationToken.None);
             if (!result.Succeeded)
                 Snackbar.Add(result.Error ?? "Failed to require logins.", Severity.Error);
+            EventBus.Publish(AppEventKind.AccessChanged);
         }
         catch (Exception ex) { Snackbar.Add($"Failed to require logins: {ex.Message}", Severity.Error); }
         finally { _saving = false; }

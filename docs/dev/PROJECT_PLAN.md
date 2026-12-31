@@ -126,7 +126,7 @@ Status: Complete.
 #### GUI Authentication
 - [x] ASP.NET Identity login flow is present
 - [x] Cookie/session management is wired
-- [x] Authentication gate is controlled by `M3UNDLE_AUTH_ENABLED`
+- [x] Authentication gate, on by default; an administrator can turn it off in Settings
 
 #### Endpoint Security
 - [x] DB schema for endpoint credentials and bindings

@@ -21,4 +21,8 @@
       <OutputItemType>None</OutputItemType>
     </ProjectReference>
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\M3Undle.Core.Tests\MpegTs\FakeTsSource.cs" Link="Stubs\FakeTsSource.cs" />
+  </ItemGroup>
+
 </Project>

@@ -14,9 +14,9 @@ Most Docker installs should use very few environment variables. If you're not su
 
 | Variable | Default | Description |
 |---|---|---|
-| `M3UNDLE_AUTH_ENABLED` | `false` | Set to `true` to require login for the UI and management APIs. |
-| `M3UNDLE_ADMIN_USER` | `admin` | Admin username/email. Used only on first startup when no account exists. |
-| `M3UNDLE_ADMIN_PASSWORD` | *(none)* | **Required** when `M3UNDLE_AUTH_ENABLED=true` and no admin account exists yet. Also required when running one-time password recovery. |
+| `M3UNDLE_ADMIN_USER` | `admin` | Administrator username. Used only at startup when no administrator exists. |
+| `M3UNDLE_ADMIN_PASSWORD` | *(none)* | Creates the administrator at startup when none exists. Without it, M3Undle logs a setup code and you create the administrator in the web UI. Also needed for password recovery. |
+| `M3UNDLE_AUTH_ENABLED` | *(none)* | The web UI always starts with a sign-in. Set to `true` so it can't be turned off under **Settings → Security**. `false` has no effect. |
 | `M3UNDLE_ADMIN_PASSWORD_RESET` | `false` | One-time recovery switch. Set to `true` to force-reset the existing admin password from `M3UNDLE_ADMIN_PASSWORD` on startup, then set back to `false`. |
 
 **Password recovery workflow** (lost admin password):
@@ -26,7 +26,7 @@ Most Docker installs should use very few environment variables. If you're not su
 3. Restart the container once and log in with the new password.
 4. Set `M3UNDLE_ADMIN_PASSWORD_RESET=false` and restart again.
 
-Endpoint security (M3U/XMLTV/stream/HDHR username/password auth) is managed in **Settings → Security → Endpoint Credentials** and stored in the database — see [Security](../concepts/security.md).
+Playback logins are managed on the **Logins** page — see [Security](../concepts/security.md).
 
 ## Optional — Provider Features
 

@@ -16,7 +16,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261230173520_AddLoginLimits";
+    public override string LastMigrationId => "20261231173857_SecureByDefault";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -2952,6 +2952,12 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("TEXT")
                     .HasColumnName("hdhr_friendly_name");
 
+                b.Property<bool>("HdhrPasswordRequired")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("INTEGER")
+                    .HasDefaultValue(true)
+                    .HasColumnName("hdhr_password_required");
+
                 b.Property<bool>("HdhrSettingsRestartRequired")
                     .ValueGeneratedOnAdd()
                     .HasColumnType("INTEGER")
@@ -3096,14 +3102,15 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
                     new
                     {
                         Id = 1,
-                        AuthenticationEnabled = false,
+                        AuthenticationEnabled = true,
                         BackupScheduleEnabled = false,
-                        EndpointSecurityEnabled = false,
+                        EndpointSecurityEnabled = true,
                         EventRetentionDays = 7,
                         GeneratedHlsEnabled = true,
                         GeneratedHlsSettingsRestartRequired = false,
                         HdhrDiscoveryEnabled = true,
                         HdhrEnabled = true,
+                        HdhrPasswordRequired = true,
                         HdhrSettingsRestartRequired = false,
                         HdhrSiliconDustDiscoveryEnabled = true,
                         HdhrSsdpEnabled = true,

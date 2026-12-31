@@ -116,6 +116,50 @@ public sealed class HlsProxyService(
     }
 
     /// <summary>
+    /// Writes the provider's response as a rewritten playlist when it is one. Returns false, with nothing written, when it
+    /// is any other file.
+    /// </summary>
+    public async Task<bool> TryServePlaylistAsync(
+        HttpContext context,
+        HttpClient client,
+        HttpResponseMessage upstreamResponse,
+        string segmentProxyBaseUrl,
+        CancellationToken ct)
+    {
+        var contentType = upstreamResponse.Content.Headers.ContentType?.MediaType;
+        var url = upstreamResponse.RequestMessage?.RequestUri;
+        if (!upstreamResponse.IsSuccessStatusCode || url is null)
+            return false;
+        // A provider can also serve the video itself from an address that ends in .m3u8.
+        if (!HlsDetection.IsHlsContentType(contentType)
+            && (!url.AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase)
+                || contentType?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) == true))
+            return false;
+
+        // A player may ask for part of the file. A playlist is only useful whole.
+        using var whole = upstreamResponse.StatusCode == System.Net.HttpStatusCode.PartialContent
+            ? await client.GetAsync(url, ct)
+            : null;
+        if (whole is { IsSuccessStatusCode: false })
+            return false;
+
+        var content = await (whole ?? upstreamResponse).Content.ReadAsStringAsync(ct);
+        if (!content.TrimStart().StartsWith("#EXTM3U", StringComparison.Ordinal))
+        {
+            // The body has been read, so it can no longer be passed through.
+            logger.LogWarning("Provider sent an HLS content type without a playlist — {Url}", UrlRedactor.RedactToOrigin(url.ToString()));
+            context.Response.StatusCode = StatusCodes.Status502BadGateway;
+            return true;
+        }
+
+        var rewritten = manifestRewriter.Rewrite(content, url, x => BuildProxyUrl(segmentProxyBaseUrl, x.ToString()));
+        context.Response.ContentType = "application/vnd.apple.mpegurl";
+        context.Response.Headers.CacheControl = "no-cache";
+        await context.Response.WriteAsync(rewritten, ct);
+        return true;
+    }
+
+    /// <summary>
     /// Proxies a single upstream URL (segment or sub-manifest) to the client response.
     /// If the upstream returns an M3U8, it is rewritten before forwarding.
     /// When <paramref name="providerId"/> is supplied the same provider-specific headers
@@ -135,10 +179,10 @@ public sealed class HlsProxyService(
 
         try
         {
-            using var response = await client.GetAsync(
-                upstreamUrl,
-                HttpCompletionOption.ResponseHeadersRead,
-                ct);
+            // An HLS movie can be one file, with each segment a part of it.
+            using var request = new HttpRequestMessage(HttpMethod.Get, upstreamUrl);
+            DirectRelayHttpHeaders.ApplyRequestHeaders(context.Request, request);
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
 
             if (!response.IsSuccessStatusCode)
             {
@@ -167,11 +211,7 @@ public sealed class HlsProxyService(
             }
 
             // Raw segment — stream bytes through unchanged
-            context.Response.StatusCode = (int)response.StatusCode;
-            if (contentType is not null)
-                context.Response.ContentType = contentType;
-            if (response.Content.Headers.ContentLength.HasValue)
-                context.Response.ContentLength = response.Content.Headers.ContentLength.Value;
+            DirectRelayHttpHeaders.ApplyResponseHeaders(context.Response, response);
 
             await using var stream = await response.Content.ReadAsStreamAsync(ct);
             if (reportRelayedBytes is null)

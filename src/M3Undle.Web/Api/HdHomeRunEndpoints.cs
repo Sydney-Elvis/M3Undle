@@ -25,9 +25,8 @@ public static class HdHomeRunEndpoints
 
     public static IEndpointRouteBuilder MapHdHomeRunEndpoints(this IEndpointRouteBuilder app)
     {
-        var client = app.MapClientSurface();
+        var client = app.MapHdhrSurface();
         var hdhr = client.MapGroup("hdhr");
-        hdhr.AddEndpointFilter<HdhrNetworkFilter>();
 
         hdhr.MapGet("discover.json", ServeDiscoverAsync);
         hdhr.MapGet("lineup.json", ServeLineupJsonAsync);
@@ -40,7 +39,6 @@ public static class HdHomeRunEndpoints
 
         // Legacy aliases kept for HDHR client compatibility.
         var legacyHdhr = client.MapGroup(string.Empty);
-        legacyHdhr.AddEndpointFilter<HdhrNetworkFilter>();
 
         legacyHdhr.MapGet("discover.json", ServeDiscoverAsync);
         legacyHdhr.MapGet("lineup.json", ServeLineupJsonAsync);

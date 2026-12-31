@@ -343,6 +343,7 @@ public sealed class HdHomeRunEndpointTests
 
             builder.ConfigureTestServices(services =>
             {
+                services.RunWithoutPasswords();
                 // EF Core 10 validates migrations against a fresh database when Migrate() is called.
                 // Replace the DbContext options to suppress the false-positive PendingModelChangesWarning
                 // (confirmed: dotnet ef migrations has-pending-model-changes reports no changes).

@@ -1,0 +1,118 @@
+@page "/Account/Setup"
+
+@using System.ComponentModel.DataAnnotations
+@using Microsoft.AspNetCore.Identity
+@using M3Undle.Web.Data
+@using M3Undle.Web.Security
+
+@inject AdminSetup FirstAdmin
+@inject UserManager<ApplicationUser> UserManager
+@inject SignInManager<ApplicationUser> SignInManager
+@inject IdentityRedirectManager RedirectManager
+
+<PageTitle>Set up — M3Undle</PageTitle>
+
+<div class="d-flex justify-center" style="padding-top: 3rem;">
+    <MudPaper Class="login-card pa-8" Elevation="2" Style="width: 100%; max-width: 440px;">
+        <MudStack Spacing="4">
+
+            <MudStack Spacing="1">
+                <MudText Typo="Typo.h5">Create the administrator</MudText>
+                <MudText Typo="Typo.body2" Color="Color.Secondary">
+                    This account manages M3Undle. TVs and apps get logins of their own afterwards.
+                </MudText>
+            </MudStack>
+
+            <StatusMessage Message="@_error" />
+
+            <EditForm Model="Input" method="post" OnValidSubmit="CreateAsync" FormName="setup">
+                <DataAnnotationsValidator />
+
+                <MudStack Spacing="3">
+                    <div>
+                        <label class="login-label" for="Input.Code">Setup code</label>
+                        <InputText @bind-Value="Input.Code" id="Input.Code" class="login-input" autocomplete="off" autofocus />
+                        <ValidationMessage For="() => Input.Code" class="login-validation" />
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">
+                            It is in M3Undle's log. With Docker: <code>docker logs m3undle</code>
+                        </MudText>
+                    </div>
+
+                    <div>
+                        <label class="login-label" for="Input.Username">Username</label>
+                        <InputText @bind-Value="Input.Username" id="Input.Username" class="login-input" autocomplete="username" />
+                        <ValidationMessage For="() => Input.Username" class="login-validation" />
+                    </div>
+
+                    <div>
+                        <label class="login-label" for="Input.Password">Password</label>
+                        <InputText type="password" @bind-Value="Input.Password" id="Input.Password" class="login-input" autocomplete="new-password" />
+                        <ValidationMessage For="() => Input.Password" class="login-validation" />
+                    </div>
+
+                    <div>
+                        <label class="login-label" for="Input.Repeat">Repeat the password</label>
+                        <InputText type="password" @bind-Value="Input.Repeat" id="Input.Repeat" class="login-input" autocomplete="new-password" />
+                        <ValidationMessage For="() => Input.Repeat" class="login-validation" />
+                    </div>
+
+                    <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary" FullWidth="true" Size="Size.Large">
+                        Create and sign in
+                    </MudButton>
+                </MudStack>
+            </EditForm>
+
+        </MudStack>
+    </MudPaper>
+</div>
+
+<LoginStyles />
+
+@code {
+    private string? _error;
+
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    [SupplyParameterFromForm]
+    private InputModel Input { get; set; } = default!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Input ??= new();
+        if (!await FirstAdmin.IsNeededAsync(HttpContext.RequestAborted))
+            RedirectManager.RedirectTo("Account/Login");
+
+        // It isn't in the log yet when the sign-in was turned on after startup.
+        FirstAdmin.LogCode();
+    }
+
+    private async Task CreateAsync()
+    {
+        var (user, error) = await FirstAdmin.CreateAsync(Input.Code, Input.Username, Input.Password, UserManager, HttpContext.RequestAborted);
+        if (user is null)
+        {
+            _error = $"Error: {error}";
+            return;
+        }
+
+        await SignInManager.SignInAsync(user, isPersistent: false);
+        RedirectManager.RedirectTo("");
+    }
+
+    private sealed class InputModel
+    {
+        [Required(ErrorMessage = "Enter the setup code.")]
+        public string Code { get; set; } = "";
+
+        [Required(ErrorMessage = "Enter a username.")]
+        public string Username { get; set; } = "admin";
+
+        [Required(ErrorMessage = "Enter a password.")]
+        [MinLength(8, ErrorMessage = "Use at least 8 characters.")]
+        public string Password { get; set; } = "";
+
+        [Compare(nameof(Password), ErrorMessage = "The passwords are not the same.")]
+        public string Repeat { get; set; } = "";
+    }
+}

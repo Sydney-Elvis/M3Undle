@@ -85,7 +85,7 @@ Selecting **Manage Numbers** replaces the channel grid with a full-channel edita
 
 ## Add backup sources
 
-A backup source plays when a channel's own source does not start. It can come from any provider linked to the profile, and does not need to be in the lineup itself.
+A backup source plays when a channel's own source does not start, or fails while you watch. It can come from any provider linked to the profile, and does not need to be in the lineup itself.
 
 1. In **Channel Mapping**, find the channel in the **Mapped** list and select the **Add a backup source** button beside it. The button is unavailable until the channel has been built once.
 2. Search for the matching channel and select **Add backup**. Groups you exclude are not searched.
@@ -96,7 +96,7 @@ The new order applies the next time someone tunes the channel. You do not need t
 
 If the channel's own provider is disabled or deleted, the channel stays in the lineup and its guide comes from the backup's provider. When that provider has no guide for it, the last published programmes are kept.
 
-See [When a channel does not start](../concepts/retry-failover-cooldowns.md#when-a-channel-does-not-start) for when M3Undle moves to the next source.
+Pick a backup with the same video and audio format if you can, so players can continue without tuning again. See [When a source fails while you watch](../concepts/retry-failover-cooldowns.md#when-a-source-fails-while-you-watch) for when M3Undle moves to the next source.
 
 ## Publish the changes
 

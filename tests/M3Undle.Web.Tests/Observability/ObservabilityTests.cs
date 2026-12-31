@@ -204,6 +204,7 @@ public sealed class ObservabilityTests
 
             builder.ConfigureTestServices(services =>
             {
+                services.RunWithoutPasswords();
                 var dbDescriptor = services.SingleOrDefault(d => d.ServiceType == typeof(DbContextOptions<ApplicationDbContext>));
                 if (dbDescriptor is not null)
                     services.Remove(dbDescriptor);

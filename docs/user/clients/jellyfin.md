@@ -37,9 +37,11 @@ Native Jellyfin library integration would require a future STRM export feature. 
 !!! note "Validation scope"
     Jellyfin menu wording can vary by Jellyfin version. Validation of M3Undle's Live TV endpoints does not imply validation of a third-party Xtream plugin or native Movies/Shows library integration.
 
-## If endpoint security is enabled
+## Sign in
 
-If you've turned on endpoint credentials in **Settings → Security → Endpoint Credentials**, Jellyfin needs the username/password included — check how your Jellyfin version accepts credentials for M3U/XMLTV/tuner URLs (typically as part of the URL or a separate auth field, depending on version).
+Create a login for Jellyfin on the **Logins** page and use the **M3U playlist** and **XMLTV guide** addresses it shows. They contain the login, and it decides which profile Jellyfin gets.
+
+The HDHomeRun tuner always has the active profile. To use it without a login, turn off **Require a login for HDHomeRun** — see [Security → HDHomeRun](../concepts/security.md#hdhomerun).
 
 ## Troubleshooting
 

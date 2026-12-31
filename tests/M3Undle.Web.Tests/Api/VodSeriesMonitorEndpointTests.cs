@@ -50,6 +50,41 @@ public sealed class VodSeriesMonitorEndpointTests
             $"/{route}/{streamKey}", route, streamKey, displayName, upstreamUrl);
     }
 
+    [TestMethod]
+    [DataRow("/movie/movie-key", "/hls/movie-key/proxy", null)]
+    [DataRow("/movie/movie-key", "/hls/movie-key/proxy", "bytes=0-1")]
+    [DataRow("/movie/test-user/secret/ID.mkv", "/hls/anonymous/secret/movie-key/proxy", null)]
+    public async Task MovieWhoseFileIsAPlaylist_PlaysThroughTheProxy_WithByteRanges(string path, string proxy, string? range)
+    {
+        await using var factory = new MonitorFactory();
+        using var client = factory.CreateClient();
+        await factory.SeedAsync();
+        factory.UpstreamHandler.Playlist = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n#EXT-X-BYTERANGE:128@128\nparts/movie.mp4\n#EXT-X-ENDLIST\n";
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("VLC/3.0.20");
+        path = path.Replace("ID", XtreamStreamIdCache.BuildAssignment([MonitorFactory.MovieKey, MonitorFactory.SeriesKey]).KeyToId[MonitorFactory.MovieKey].ToString());
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        if (range is not null)
+            request.Headers.Range = RangeHeaderValue.Parse(range);
+        using var response = await client.SendAsync(request);
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, body);
+        Assert.AreEqual("application/vnd.apple.mpegurl", response.Content.Headers.ContentType?.ToString());
+        StringAssert.Contains(body, "#EXT-X-ENDLIST");
+        Assert.IsFalse(body.Contains("\nparts/movie.mp4", StringComparison.Ordinal), body);
+        var segment = body.Split('\n').Single(x => x.StartsWith("http", StringComparison.Ordinal));
+        StringAssert.StartsWith(segment, "http://localhost" + proxy);
+
+        using var part = new HttpRequestMessage(HttpMethod.Get, segment);
+        part.Headers.Range = new RangeHeaderValue(128, 255);
+        using var served = await client.SendAsync(part, HttpCompletionOption.ResponseHeadersRead);
+        Assert.AreEqual(HttpStatusCode.PartialContent, served.StatusCode);
+        Assert.AreEqual("bytes 128-255/4096", served.Content.Headers.ContentRange?.ToString());
+        Assert.AreEqual("bytes=128-255", factory.UpstreamHandler.LastRange);
+        CollectionAssert.Contains(factory.UpstreamHandler.RequestedUrls.ToArray(), "http://upstream.test/movie/parts/movie.mp4");
+    }
+
     private static async Task AssertDirectRelayLifecycleAsync(
         string requestPath,
         string route,
@@ -200,6 +235,7 @@ public sealed class VodSeriesMonitorEndpointTests
 
             builder.ConfigureTestServices(services =>
             {
+                services.RunWithoutPasswords();
                 var dbDescriptor = services.SingleOrDefault(x =>
                     x.ServiceType == typeof(DbContextOptions<ApplicationDbContext>));
                 if (dbDescriptor is not null)
@@ -398,6 +434,9 @@ public sealed class VodSeriesMonitorEndpointTests
             }
         }
 
+        /// <summary>When set, the movie file is this HLS playlist.</summary>
+        public string? Playlist { get; set; }
+
         public string? LastRange
         {
             get
@@ -435,6 +474,16 @@ public sealed class VodSeriesMonitorEndpointTests
                 _lastRange = request.Headers.Range?.ToString();
                 _lastIfRange = request.Headers.IfRange?.ToString();
                 _lastUserAgent = request.Headers.UserAgent.ToString();
+            }
+
+            if (Playlist is not null && request.RequestUri!.AbsolutePath.EndsWith(".mkv", StringComparison.Ordinal))
+            {
+                var part = request.Headers.Range is null ? Playlist : Playlist[..2];
+                return Task.FromResult(new HttpResponseMessage(request.Headers.Range is null ? HttpStatusCode.OK : HttpStatusCode.PartialContent)
+                {
+                    Content = new StringContent(part, new MediaTypeHeaderValue("application/x-mpegURL")),
+                    RequestMessage = request,
+                });
             }
 
             var content = new StreamContent(new HoldingReadStream());

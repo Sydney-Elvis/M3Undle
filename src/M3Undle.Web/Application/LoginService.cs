@@ -22,6 +22,13 @@ public sealed class LoginService(IServiceScopeFactory scopeFactory, LoginActivit
 
     private readonly PasswordHasher<string> _passwordHasher = new();
 
+    /// <summary>False when no device can play anything while logins are required.</summary>
+    public async Task<bool> AnyEnabledAsync(CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>().EndpointCredentials.AnyAsync(x => x.Enabled, ct);
+    }
+
     public async Task<List<LoginDto>> ListAsync(CancellationToken ct)
     {
         await using var scope = scopeFactory.CreateAsyncScope();

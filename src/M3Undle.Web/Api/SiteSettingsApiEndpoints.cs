@@ -15,6 +15,8 @@ public static class SiteSettingsApiEndpoints
 
         group.MapGet("/endpoint-security", GetEndpointSecurityAsync).WithSummary("Get endpoint security settings");
         group.MapPut("/endpoint-security", UpdateEndpointSecurityAsync).WithSummary("Update endpoint security settings");
+        group.MapGet("/ui-access", GetUiAccessAsync).WithSummary("Get whether the web UI and API need a sign-in");
+        group.MapPut("/ui-access", UpdateUiAccessAsync).WithSummary("Turn the web UI and API sign-in on or off");
         group.MapGet("/streaming", GetStreamingSettingsAsync).WithSummary("Get streaming settings");
         group.MapPut("/streaming", UpdateStreamingSettingsAsync).WithSummary("Update streaming settings");
         group.MapGet("/generated-hls", GetGeneratedHlsSettingsAsync).WithSummary("Get generated HLS settings");
@@ -60,7 +62,8 @@ public static class SiteSettingsApiEndpoints
             ActiveProfileId: request.ActiveProfileId,
             VirtualTunerId: request.VirtualTunerId,
             XtreamCompatibilityEnabled: request.XtreamCompatibilityEnabled,
-            DefaultMaxStreams: request.DefaultMaxStreams), cancellationToken);
+            DefaultMaxStreams: request.DefaultMaxStreams,
+            ConfirmWithoutLogins: request.ConfirmWithoutLogins), cancellationToken);
 
         if (!result.Succeeded)
         {
@@ -86,7 +89,8 @@ public static class SiteSettingsApiEndpoints
         string? ActiveProfileId,
         string? VirtualTunerId,
         bool XtreamCompatibilityEnabled = true,
-        int? DefaultMaxStreams = null);
+        int? DefaultMaxStreams = null,
+        bool ConfirmWithoutLogins = false);
 
     private sealed record EndpointSecurityResponse(
         bool Enabled,
@@ -95,6 +99,29 @@ public static class SiteSettingsApiEndpoints
         string? ActiveProfileId,
         string? VirtualTunerId,
         int DefaultMaxStreams);
+
+    private static async Task<Ok<UiAccessResponse>> GetUiAccessAsync(ISiteSettingsService siteSettings)
+        => TypedResults.Ok(new UiAccessResponse(await siteSettings.GetAuthenticationEnabledAsync(), siteSettings.AuthenticationForcedOn));
+
+    private static async Task<Results<Ok<UiAccessResponse>, ValidationProblem>> UpdateUiAccessAsync(
+        UiAccessUpdateRequest request,
+        ISiteSettingsService siteSettings,
+        CancellationToken cancellationToken)
+    {
+        var error = request.SignInRequired ? null
+            : siteSettings.AuthenticationForcedOn ? "M3UNDLE_AUTH_ENABLED=true keeps the sign-in on. Remove it first."
+            : !request.ConfirmWithoutSignIn ? "Without a sign-in, anyone who can reach M3Undle can change it. To turn it off anyway, send confirmWithoutSignIn: true."
+            : null;
+        if (error is not null)
+            return TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["uiAccess"] = [error] });
+
+        await siteSettings.SetAuthenticationEnabledAsync(request.SignInRequired, cancellationToken);
+        return TypedResults.Ok(new UiAccessResponse(await siteSettings.GetAuthenticationEnabledAsync(), siteSettings.AuthenticationForcedOn));
+    }
+
+    internal sealed record UiAccessUpdateRequest(bool SignInRequired, bool ConfirmWithoutSignIn = false);
+
+    private sealed record UiAccessResponse(bool SignInRequired, bool ForcedByEnvironment);
 
     private static async Task<Ok<StreamingSettingsState>> GetStreamingSettingsAsync(
         IStreamingSettingsService streamingSettingsService,
@@ -349,7 +376,8 @@ public static class SiteSettingsApiEndpoints
             DiscoveryEnabled: request.DiscoveryEnabled,
             SsdpEnabled: request.SsdpEnabled,
             SiliconDustDiscoveryEnabled: request.SiliconDustDiscoveryEnabled,
-            AllowedNetworks: request.AllowedNetworks), cancellationToken);
+            AllowedNetworks: request.AllowedNetworks,
+            PasswordRequired: request.PasswordRequired), cancellationToken);
 
         if (!result.Succeeded)
         {
@@ -379,7 +407,8 @@ public static class SiteSettingsApiEndpoints
             SiliconDustDiscoveryEnabled: state.Saved.SiliconDustDiscoveryEnabled,
             RestartRequired: state.RestartRequired,
             DisabledByEnvironment: state.DisabledByEnvironment,
-            AllowedNetworks: state.Saved.AllowedNetworks);
+            AllowedNetworks: state.Saved.AllowedNetworks,
+            PasswordRequired: state.Saved.PasswordRequired);
 
     private sealed record HdhrSettingsUpdateRequest(
         bool Enabled,
@@ -389,7 +418,8 @@ public static class SiteSettingsApiEndpoints
         bool DiscoveryEnabled,
         bool SsdpEnabled,
         bool SiliconDustDiscoveryEnabled,
-        string? AllowedNetworks = null);
+        string? AllowedNetworks = null,
+        bool? PasswordRequired = null);
 
     private static async Task<Ok<EventSettingsResponse>> GetEventSettingsAsync(
         IEventService eventService,
@@ -429,5 +459,6 @@ public static class SiteSettingsApiEndpoints
         bool SiliconDustDiscoveryEnabled,
         bool RestartRequired,
         bool DisabledByEnvironment,
-        string? AllowedNetworks);
+        string? AllowedNetworks,
+        bool PasswordRequired);
 }

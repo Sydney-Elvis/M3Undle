@@ -1,71 +1,73 @@
 # Security
 
-M3Undle has two independent locks. Mixing them up is the most common security misconfiguration — enabling one does **not** enable the other, and most installs actually want both.
+M3Undle is locked from the first start. There are two separate locks, and only an administrator can turn them off.
 
-| | Protects | Turned on with |
+| | Protects | Who signs in |
 |---|---|---|
-| **UI Authentication** | The Blazor web interface itself — the screens you use to manage M3Undle | Environment variable: [`M3UNDLE_AUTH_ENABLED`](../reference/environment-variables.md#optional-authentication) (requires a container restart) |
-| **Endpoint Credentials** | What your media clients connect to — M3U, XMLTV, streams, Xtream, HDHomeRun | **Settings → Security → Endpoint Credentials** in the UI (takes effect immediately, no restart) |
+| **Web UI sign-in** | The web UI and its API | You, the administrator |
+| **Playback logins** | Playlists, the guide, streams, Xtream and HDHomeRun | Each TV or app, with a login from the **Logins** page |
 
-If you only set `M3UNDLE_AUTH_ENABLED=true`, your provider playlist and streams are still wide open to anyone who has the URL. If you only enable Endpoint Credentials, anyone who can reach the server can still open the admin UI and change your configuration. **For an instance reachable beyond a trusted LAN, set up both.**
+## The first start
 
-## FAQ
+1. Find the setup code in M3Undle's log:
 
-**I want to require a login to access the M3Undle web UI.**
-Set `M3UNDLE_AUTH_ENABLED=true` (and `M3UNDLE_ADMIN_PASSWORD` on first run) in your `compose.yaml` or `.env` file and restart the container. No UI toggle exists for this. See [UI Authentication](#ui-authentication) below.
+    ```bash
+    docker logs m3undle
+    ```
 
-**I want to secure my M3U/XMLTV/stream endpoints so a stranger with the URL can't see or watch my lineup.**
-No environment variable needed. Go to **Settings → Security → Endpoint Credentials**, set a username and password, turn on **Enable credential enforcement**, and select **Apply**. Takes effect immediately, no restart. See [Endpoint Credentials](#endpoint-credentials) below.
+2. Open the web UI. Enter the code and choose a username and password. The code changes at every restart, until there is an administrator.
+3. On the **Logins** page, create a login for each TV or app. Until there is one, nothing can play.
 
-**I want to secure the Xtream endpoints specifically (TiviMate, IPTV Smarters, etc.).**
-Same switch as above — Endpoint Credentials covers Xtream along with M3U/XMLTV/streams; there's no separate Xtream-only credential. If you'd rather turn Xtream off entirely instead of securing it, use **Enable Xtream protocol** under **Advanced Options** — disabling it makes every Xtream route return `404` regardless of credential state.
+To skip the setup code, set [`M3UNDLE_ADMIN_USER` and `M3UNDLE_ADMIN_PASSWORD`](../reference/environment-variables.md#optional-authentication) before the first start.
 
-**I want to secure HDHomeRun.**
-Endpoint Credentials protects HDHomeRun too, even though the on-screen list doesn't name it explicitly — see [HDHomeRun gets both controls](#hdhomerun-gets-both-controls) below. For an extra layer, also restrict it with **Settings → HDHomeRun → Allowed Networks**.
+## Upgrading from a version without required passwords
 
-**I want both a UI login and secured client endpoints.**
-Do both steps above — they're independent switches, and turning on one does not turn on the other. This is the recommended setup for anything reachable outside a single trusted LAN.
+The upgrade turns **both** locks on, whatever they were set to. Every TV or app without a login stops playing until you give it one.
 
-**I want to play away from home without exposing the web UI.**
-Use the playback-only port, and forward only that one or point your reverse proxy at it. See [Play Away From Home](../guides/play-away-from-home.md).
+1. If you never had a web UI sign-in, do the first two steps above.
+2. Open **Logins**. A username and password you already used for playback is there and still works.
+3. Create the logins you need. Enter the addresses the page shows on each device.
+4. For Plex, or anything else that uses HDHomeRun, see [HDHomeRun](#hdhomerun) below.
 
-**I forgot my admin password.**
-See the recovery steps in [Environment Variables → Authentication](../reference/environment-variables.md#optional-authentication).
+`M3UNDLE_AUTH_ENABLED=false` no longer opens the web UI.
 
-## UI Authentication
+## Web UI sign-in
 
-Open **Settings → Security** to see its current state. When UI Authentication is disabled, the page displays a warning that the interface is open to anyone who can reach the server, along with instructions to "configure ASP.NET Core Identity to enable it" — that message doesn't name the actual switch. The real one is the `M3UNDLE_AUTH_ENABLED` environment variable, set in your `compose.yaml` or `.env` file, not from a page in the UI. See [Environment Variables → Authentication](../reference/environment-variables.md#optional-authentication) for the full variable list, including admin username/password and the password-recovery workflow, and restart the container after changing it.
+To run without it, open **Settings → Security** and select **Run without a sign-in**. Anyone who can reach M3Undle can then change everything. Every page shows a warning until you turn it back on.
 
-## Endpoint Credentials
+Set `M3UNDLE_AUTH_ENABLED=true` to make sure it can't be turned off there.
 
-The **Endpoint Credentials** section configures one username and password for media access. The UI identifies these protected consumers:
+If you forgot your password, see [Environment Variables](../reference/environment-variables.md#optional-authentication).
 
-- M3U
-- XMLTV
-- streams
-- Xtream-compatible players such as TiviMate and IPTV Smarters
+## Playback logins
 
-Enter **Username** and **Password**, enable **Enable credential enforcement**, and select **Apply**. The password is stored as a hash; its plaintext is not saved.
+Each login opens one profile. It can be disabled on its own and can have a stream limit. Passwords are stored as a hash.
 
-Leave enforcement disabled only when the instance is protected by a trusted network or another appropriate access boundary. Enabling this does **not** touch UI Authentication above — see the table at the top of this page.
+To play without logins, turn off **Require a login for playback** under **Settings → Security**. Every device then gets the active profile, whatever it signs in with. The [playback-only port](../guides/play-away-from-home.md) always needs a login.
 
-## Advanced options
+Under **Advanced options** you can also turn off the Xtream protocol. All its addresses then answer `404`.
 
-Expand **Advanced Options** to configure:
+## HDHomeRun
 
-- **Virtual Tuner ID**, used by players that support HDHomeRun tuner reuse. The UI recommends changing it only when multiple M3Undle instances require unique IDs.
-- **Enable Xtream protocol**. When disabled, the UI states that all Xtream routes return `404`, regardless of credential state.
+HDHomeRun needs a playback login too, but many of its apps can't send one. Plex is an example. For those, open **Settings → HDHomeRun**:
 
-## HDHomeRun gets both controls
+1. Turn off **Require a login for HDHomeRun**.
+2. Check **Allowed Networks**. M3Undle fills in the private network ranges. Use only your own, such as `192.168.1.0/24`, or a single device, such as `192.168.1.20/32`.
+3. Save.
 
-The Security page's visible list doesn't name HDHomeRun explicitly, but HDHomeRun endpoints (discovery, lineup, tuning) are actually covered by **both** protections: the same endpoint-credential enforcement as M3U/XMLTV/streams/Xtream when it's enabled, *and* the separate network restriction under **Settings → HDHomeRun → Allowed Networks**. Don't assume HDHomeRun is exempt from endpoint credentials just because the Security page's UI text doesn't spell it out — enabling credential enforcement protects it too. Use both screens together when exposing M3Undle beyond a single trusted LAN, since Allowed Networks is a separate, additional layer, not a replacement.
+Every device on those networks can then watch the active profile without a password, including a TV that has a login for another profile. Everything else keeps its password.
+
+!!! warning "Docker can hide where a visitor comes from"
+    With some Docker setups, every visitor seems to come from a private address, also one from the internet. So don't rely on Allowed Networks to keep the internet out: never forward `5004` or `8080`.
+
+Allowed Networks also works together with a login. It covers discovery, the lineup and tuning.
 
 ## Notification credentials
 
-The SMTP password and Matrix access token used by [Administrator Notifications](../guides/notifications.md) are encrypted with your encryption key, never shown again after saving, and covered by key rotation. Without an encryption key they are refused rather than stored in the clear. SMTP always uses TLS with certificate validation, and a Matrix homeserver must use HTTPS. Sign-in alerts contain only a count and a short account reference — never the name typed, the client address or the browser. The `/api/v1/notifications` API follows UI Authentication, so enable it if the instance is reachable beyond a trusted LAN.
+The SMTP password and Matrix access token used by [Administrator Notifications](../guides/notifications.md) are encrypted with your encryption key, never shown again after saving, and covered by key rotation. Without an encryption key they are refused rather than stored in the clear. SMTP always uses TLS with certificate validation, and a Matrix homeserver must use HTTPS. Sign-in alerts contain only a count and a short account reference — never the name typed, the client address or the browser. The `/api/v1/notifications` API needs the web UI sign-in.
 
-## Verify after a change
+## Check it
 
-After applying endpoint credentials, test the same URL your client uses. An unauthenticated M3U, XMLTV, stream, or Xtream request should no longer behave like it did with enforcement disabled. Then configure the client with the M3Undle endpoint credential—not the upstream provider's username and password.
+Open the playlist address without a username and password, for example `http://<host>:8080/m3u/m3undle.m3u`. The answer must be `401`.
 
-For how these controls are actually implemented — how credentials are hashed, how provider passwords are encrypted rather than hashed, and how the same filter covers every client route including HDHomeRun — see [Profile and Security Model](../architecture/profile-and-security-model.md).
+How passwords are stored and checked is described in [Profile and Security Model](../architecture/profile-and-security-model.md).

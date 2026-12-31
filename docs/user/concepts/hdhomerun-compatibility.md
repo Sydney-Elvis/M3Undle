@@ -37,8 +37,9 @@ Open **Settings → HDHomeRun**. The page displays the effective tuner count, wh
 - **Discovery (master)**
 - **SSDP (UPnP)**
 - **Allowed Networks**, one CIDR per line
+- **Require a login for HDHomeRun**, on by default. Turn it off for apps that can't send one, such as Plex
 
-The UI states that HDHomeRun setting changes take effect after a restart. Loopback is always allowed. Leaving **Allowed Networks** blank allows all connections, which the UI recommends only on a trusted LAN.
+The UI states that HDHomeRun setting changes take effect after a restart. Loopback is always allowed. Leaving **Allowed Networks** blank allows all connections, and is only possible while a login is required. See [Security → HDHomeRun](security.md#hdhomerun).
 
 ## Tuner count and provider limit
 

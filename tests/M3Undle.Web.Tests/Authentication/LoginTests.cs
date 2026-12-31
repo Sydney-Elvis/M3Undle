@@ -100,7 +100,7 @@ public sealed class LoginTests
 
         foreach (var required in new[] { true, false, true })
         {
-            var result = await test.UseSettingsAsync(s => s.UpdateAsync(new UpdateEndpointSecurityCommand(required, null, null, null, null, true), default));
+            var result = await test.UseSettingsAsync(s => s.UpdateAsync(new UpdateEndpointSecurityCommand(required, null, null, null, null, true, ConfirmWithoutLogins: !required), default));
             Assert.IsTrue(result.Succeeded, result.Error);
         }
 
@@ -113,6 +113,7 @@ public sealed class LoginTests
     {
         await using var test = await Setup.CreateAsync();
         var command = new UpdateEndpointSecurityCommand(true, null, null, null, null, true);
+        Assert.IsTrue((await test.UseSettingsAsync(s => s.UpdateAsync(command with { Enabled = false, ConfirmWithoutLogins = true }, default))).Succeeded);
         Assert.IsFalse((await test.UseSettingsAsync(s => s.UpdateAsync(command, default))).Succeeded);
 
         var id = await test.AddAsync("kids", "profile-2");
@@ -437,6 +438,7 @@ public sealed class LoginTests
             }));
             builder.ConfigureTestServices(services =>
             {
+                services.RunWithoutPasswords();
                 services.Remove(services.Single(x => x.ServiceType == typeof(DbContextOptions<ApplicationDbContext>)));
                 services.AddDbContext<ApplicationDbContext>(x => x.UseSqlite(WebApplicationFactoryTestCleanup.CreateSqliteConnectionString(_directory)));
                 services.AddHttpClient("stream-relay").ConfigurePrimaryHttpMessageHandler(() => new EndlessStream());

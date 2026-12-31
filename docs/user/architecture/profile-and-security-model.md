@@ -21,20 +21,20 @@ M3Undle separates *who can configure the server* from *who can watch your channe
 
 | | Protects | Mechanism |
 |---|---|---|
-| **UI Authentication** | The Blazor admin interface | `M3UNDLE_AUTH_ENABLED` environment variable, checked at the ASP.NET Core middleware level; requires a restart to change |
-| **Endpoint Credentials** | M3U, XMLTV, streams, Xtream, HDHomeRun | A username/password pair configured at runtime in **Settings → Security**, enforced per-request by an endpoint filter |
+| **Web UI sign-in** | The web UI and its API | On from the first start. An authorization policy on every page and API route; the setting is in the database and changes take effect at once |
+| **Playback logins** | M3U, XMLTV, streams, Xtream, HDHomeRun | On from the first start. Logins from the **Logins** page, checked on every request by an endpoint filter |
 
 These aren't two views onto the same check — they're structurally different mechanisms (framework-level auth middleware vs. a request filter attached to specific route groups), which is exactly why enabling one has no effect on the other. See [Security](../concepts/security.md) for the operator-facing walkthrough of when you need which.
 
 ## The client endpoint filter
 
-Every client-facing route — M3U, XMLTV, stream relay, Xtream, and HDHomeRun alike — is registered through the same shared route-group extension, which attaches one endpoint filter ahead of the actual handler. That filter resolves credentials (when enforcement is on) before the request reaches any route-specific logic, and rejects with `401` and a `WWW-Authenticate` challenge on missing or invalid credentials, or `503` if there's no active profile to serve yet.
+Every client-facing route — M3U, XMLTV, stream relay, Xtream, and HDHomeRun alike — is registered through the same shared route-group extension, which attaches one endpoint filter ahead of the actual handler. That filter resolves the login (unless logins are turned off) before the request reaches any route-specific logic, and rejects with `401` and a `WWW-Authenticate` challenge on missing or invalid credentials, or `503` if there's no active profile to serve yet.
 
-Because HDHomeRun routes are registered through that same shared extension, **HDHomeRun gets endpoint-credential enforcement too** — it isn't a separate, unprotected surface, even though the Security page's own UI text doesn't name it explicitly. HDHomeRun additionally gets a second, independent layer on top: a network-based allow-list (**Settings → HDHomeRun → Allowed Networks**) checked by its own filter. The two layers are additive, not alternatives — see [Security → HDHomeRun gets both controls](../concepts/security.md#hdhomerun-gets-both-controls).
+HDHomeRun has one filter more, which runs first: the network allow-list (**Settings → HDHomeRun → Allowed Networks**), for discovery, the lineup and tuning. It also has its own switch for the login, because many of its apps can't send one. When that is off and playback otherwise needs a login, an empty allow-list lets nobody in. See [Security → HDHomeRun](../concepts/security.md#hdhomerun).
 
 ## How credentials are actually stored
 
-Endpoint credential passwords, the UI admin password, and metrics tokens are never stored in a reversible form — each is run through ASP.NET Core Identity's password hasher (PBKDF2, a configurable iteration count) and only the hash is persisted. There is no code path that reads a stored credential back out as plaintext; verifying a login means hashing the attempt and comparing hashes, not decrypting anything.
+Playback passwords, the administrator password, and metrics tokens are never stored in a reversible form — each is run through ASP.NET Core Identity's password hasher (PBKDF2, a configurable iteration count) and only the hash is persisted. There is no code path that reads a stored credential back out as plaintext; verifying a login means hashing the attempt and comparing hashes, not decrypting anything.
 
 Provider passwords and downstream-integration API keys are a different case: those have to be *usable* later (M3Undle has to actually authenticate to your Xtream panel or webhook target), so they're **encrypted, not hashed** — reversible by design, using AES-256-GCM with a key you control:
 

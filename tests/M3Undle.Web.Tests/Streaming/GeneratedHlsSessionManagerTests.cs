@@ -2,6 +2,7 @@ using M3Undle.Web.Streaming.Configuration;
 using M3Undle.Web.Streaming.GeneratedHls;
 using M3Undle.Web.Streaming.Models;
 using M3Undle.Web.Streaming.Observability;
+using M3Undle.Web.Streaming.Sessions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -651,13 +652,14 @@ public sealed class GeneratedHlsSessionManagerTests
         Assert.HasCount(0, registry.GetActiveClients(), "HLS clients should be removed when session is cleaned up.");
     }
 
-    private static GeneratedHlsSessionManager CreateManager(
+    internal static GeneratedHlsSessionManager CreateManager(
         string root,
         string ffmpegPath,
         int startupTimeoutSeconds,
         StreamingRegistry? registry = null,
         string? workDirectory = null,
-        bool transcodeAudioToAac = true)
+        bool transcodeAudioToAac = true,
+        ChannelSessionManager? channelSessionManager = null)
     {
         var options = Options.Create(new GeneratedHlsOptions
         {
@@ -678,7 +680,7 @@ public sealed class GeneratedHlsSessionManagerTests
         return new GeneratedHlsSessionManager(
             options,
             scopeFactory: null!,
-            channelSessionManager: null!,
+            channelSessionManager!,
             registry,
             NullLogger<GeneratedHlsSessionManager>.Instance);
     }
@@ -700,7 +702,7 @@ public sealed class GeneratedHlsSessionManagerTests
     // receives as its last argument.
     // -------------------------------------------------------------------------
 
-    private sealed class FakeFfmpegBinary : IAsyncDisposable
+    internal sealed class FakeFfmpegBinary : IAsyncDisposable
     {
         private FakeFfmpegBinary(string root, string exePath)
         {

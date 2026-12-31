@@ -44,6 +44,9 @@ public sealed class SubscriberConnection : IDisposable
     private int _resyncPending;
     private int _resyncLastDepth;
     private HdhrSubscriberDiagnostics? _hdhrDiagnostics;
+    private readonly ViewerPlayback? _playback;
+    private long _spliceGeneration = -1;
+    private int _disconnectReason = -1;
 
     public SubscriberConnection(
         string sessionId,
@@ -52,7 +55,9 @@ public sealed class SubscriberConnection : IDisposable
         int queueCapacity,
         TimeSpan writeStallTimeout,
         Func<SubscriberConnection, SubscriberDisconnectReason, Task> onCompleted,
-        bool isInternal = false)
+        bool isInternal = false,
+        ViewerPlayback? playback = null,
+        bool hasBackups = false)
     {
         SessionId = sessionId;
         RequestedRoute = requestedRoute;
@@ -73,8 +78,11 @@ public sealed class SubscriberConnection : IDisposable
         };
 
         _outbound = Channel.CreateBounded<BufferLease>(options);
-        ClientId = Guid.NewGuid().ToString("N");
-        ConnectedUtc = DateTimeOffset.UtcNow;
+        _playback = playback;
+        HasBackups = hasBackups || playback is not null;
+        _bytesSent = playback?.BytesSent ?? 0;
+        ClientId = playback?.ClientId ?? Guid.NewGuid().ToString("N");
+        ConnectedUtc = playback?.ConnectedUtc ?? DateTimeOffset.UtcNow;
         RemoteIp = RemoteIpAddressFormatter.Format(context.Connection.RemoteIpAddress);
         UserAgent = context.Request.Headers.UserAgent.ToString();
         RequestPath = context.Request.Path.Value ?? requestedRoute;
@@ -90,6 +98,13 @@ public sealed class SubscriberConnection : IDisposable
     public string RequestPath { get; }
 
     public bool IsInternal { get; }
+
+    /// <summary>True when a backup can take over for this viewer.</summary>
+    public bool HasBackups { get; }
+
+    /// <summary>Why the connection ended, or null while it is open.</summary>
+    public SubscriberDisconnectReason? DisconnectReason
+        => Volatile.Read(ref _disconnectReason) is >= 0 and var reason ? (SubscriberDisconnectReason)reason : null;
 
     public DateTimeOffset ConnectedUtc { get; }
 
@@ -115,6 +130,10 @@ public sealed class SubscriberConnection : IDisposable
 
     public void InitializeResponse(string? contentType, string? cacheControl)
     {
+        // The player already has them when a backup continues the stream.
+        if (_context.Response.HasStarted)
+            return;
+
         if (!string.IsNullOrWhiteSpace(contentType))
             _context.Response.ContentType = contentType;
         if (!string.IsNullOrWhiteSpace(cacheControl))
@@ -241,6 +260,7 @@ public sealed class SubscriberConnection : IDisposable
         if (Interlocked.Exchange(ref _completed, 1) == 1)
             return Task.CompletedTask;
 
+        Volatile.Write(ref _disconnectReason, (int)reason);
         _outbound.Writer.TryComplete();
         if (cancelPump)
             _serverCompletionCts.Cancel();
@@ -316,6 +336,10 @@ public sealed class SubscriberConnection : IDisposable
         {
             await CompleteAsync(SubscriberDisconnectReason.WriteStall);
         }
+        catch (IncompatibleBackupException)
+        {
+            await CompleteAsync(SubscriberDisconnectReason.IncompatibleBackup);
+        }
         catch (IOException)
         {
             await CompleteAsync(SubscriberDisconnectReason.WriteFailure);
@@ -325,6 +349,18 @@ public sealed class SubscriberConnection : IDisposable
     private async Task WriteLeaseAsync(BufferLease lease, CancellationTokenSource stallCts, CancellationToken outerCt)
     {
         var bytes = lease.Memory;
+        if (_playback is { Splicer: var splicer } && !bytes.IsEmpty)
+        {
+            // Once rewritten, a source that reconnects with another clock has to be joined again too.
+            if (splicer.IsSpliced && _spliceGeneration != -1 && _spliceGeneration != lease.Generation)
+                splicer.BeginSplice();
+            _spliceGeneration = lease.Generation;
+
+            bytes = splicer.Process(bytes);
+            if (splicer.Incompatible)
+                throw new IncompatibleBackupException();
+        }
+
         if (bytes.IsEmpty)
             return;
 
@@ -345,8 +381,12 @@ public sealed class SubscriberConnection : IDisposable
             throw new WriteStallException();
         }
 
-        Interlocked.Add(ref _bytesSent, bytes.Length);
+        var sent = Interlocked.Add(ref _bytesSent, bytes.Length);
+        if (_playback is not null)
+            _playback.BytesSent = sent;
     }
 
     private sealed class WriteStallException : Exception;
+
+    private sealed class IncompatibleBackupException : Exception;
 }

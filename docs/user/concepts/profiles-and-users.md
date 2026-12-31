@@ -25,14 +25,14 @@ The profile detail page shows:
 
 By default, a profile inherits the global refresh schedule from Settings. It can override that with its own interval (or manual-only) instead. For the *active* profile specifically, its effective schedule also drives startup catch-up behavior — whether a refresh runs automatically at startup if the last published snapshot is older than the configured interval.
 
-## "Users" here means endpoint credentials, not accounts
+## Logins
 
-M3Undle doesn't have per-viewer user accounts. What's configurable is:
+There are two kinds, and one can't be used for the other:
 
-- **UI authentication** — whether logging into the web UI itself requires a password (`M3UNDLE_AUTH_ENABLED`)
-- **Endpoint security** — a single username/password that client-facing endpoints (M3U, XMLTV, stream, HDHomeRun) can require
+- **The administrator** signs in to the web UI.
+- **Playback logins** are for TVs and apps. Each one opens one profile, so devices can have different channels at the same time. Create them on the **Logins** page.
 
-See [Security](security.md) for how these two are configured independently.
+HDHomeRun always has the active profile, whatever login is used. See [Security](security.md).
 
 ## Deleting a profile
 

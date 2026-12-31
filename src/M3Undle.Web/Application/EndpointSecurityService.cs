@@ -24,7 +24,8 @@ public sealed record UpdateEndpointSecurityCommand(
     string? ActiveProfileId,
     string? VirtualTunerId,
     bool XtreamCompatibilityEnabled,
-    int? DefaultMaxStreams = null); // null leaves it as it is, 0 is unlimited
+    int? DefaultMaxStreams = null, // null leaves it as it is, 0 is unlimited
+    bool ConfirmWithoutLogins = false); // needed to turn the requirement off
 
 public sealed record EndpointSecurityUpdateResult(
     bool Succeeded,
@@ -34,6 +35,8 @@ public sealed record EndpointSecurityUpdateResult(
 public interface IEndpointSecurityService
 {
     ValueTask<bool> IsEnabledAsync(CancellationToken cancellationToken);
+    /// <summary>False when HDHomeRun works without a login. The allowed networks then decide who can use it.</summary>
+    ValueTask<bool> IsHdhrLoginRequiredAsync(CancellationToken cancellationToken);
     ValueTask<bool> IsXtreamEnabledAsync(CancellationToken cancellationToken);
     Task<EndpointSecuritySettings> GetSettingsAsync(CancellationToken cancellationToken);
     Task<EndpointBindingState?> GetBindingAsync(string credentialId, CancellationToken cancellationToken);
@@ -48,6 +51,12 @@ public sealed class EndpointSecurityService(ApplicationDbContext db) : IEndpoint
     {
         var site = await EnsureSiteSettingsAsync(cancellationToken);
         return site.EndpointSecurityEnabled;
+    }
+
+    public async ValueTask<bool> IsHdhrLoginRequiredAsync(CancellationToken cancellationToken)
+    {
+        var site = await EnsureSiteSettingsAsync(cancellationToken);
+        return site.EndpointSecurityEnabled && site.HdhrPasswordRequired;
     }
 
     public async ValueTask<bool> IsXtreamEnabledAsync(CancellationToken cancellationToken)
@@ -110,10 +119,16 @@ public sealed class EndpointSecurityService(ApplicationDbContext db) : IEndpoint
         if (command.DefaultMaxStreams is < 0 or > LoginService.MaxStreamLimit)
             return await BuildFailureAsync($"The default stream limit must be between 0 and {LoginService.MaxStreamLimit}.", cancellationToken);
 
+        if (!command.Enabled && site.EndpointSecurityEnabled && !command.ConfirmWithoutLogins)
+            return await BuildFailureAsync(
+                "Without logins, anyone who can reach M3Undle can watch. To turn them off anyway, send confirmWithoutLogins: true.", cancellationToken);
+
         var now = DateTime.UtcNow;
+        // It is on from the start, before the first login exists. Only turning it on again needs a login that works.
+        var turningOn = command.Enabled && !site.EndpointSecurityEnabled;
 
         var shouldCreateCredential = credential is null &&
-                                     (command.Enabled ||
+                                     (turningOn ||
                                       !string.IsNullOrWhiteSpace(command.Username) ||
                                       !string.IsNullOrWhiteSpace(command.Password));
 
@@ -178,10 +193,10 @@ public sealed class EndpointSecurityService(ApplicationDbContext db) : IEndpoint
 
         }
 
-        if (command.Enabled && credential is null)
+        if (turningOn && credential is null)
             return await BuildFailureAsync("No login exists yet. Create one on the Logins page first.", cancellationToken);
 
-        if (command.Enabled && credential is { Enabled: false } && !await db.EndpointCredentials.AnyAsync(x => x.Enabled, cancellationToken))
+        if (turningOn && credential is { Enabled: false } && !await db.EndpointCredentials.AnyAsync(x => x.Enabled, cancellationToken))
             return await BuildFailureAsync("Every login is disabled. Enable one first, or no device can play anything.", cancellationToken);
 
         if (command.Enabled && credential is { PasswordHash.Length: 0 })
@@ -252,8 +267,6 @@ public sealed class EndpointSecurityService(ApplicationDbContext db) : IEndpoint
         site = new SiteSettings
         {
             Id = 1,
-            AuthenticationEnabled = false,
-            EndpointSecurityEnabled = false,
         };
         db.SiteSettings.Add(site);
         await db.SaveChangesAsync(cancellationToken);

@@ -75,7 +75,7 @@ The published snapshot is served through a small, fixed set of HTTP surfaces —
 - **Xtream Codes API** — `player_api.php`, `get.php`, and path-credential stream routes — for apps like TiviMate and IPTV Smarters that speak Xtream natively.
 - **Stream relay** — `/stream/<streamKey>` (and route-specific equivalents like `/hdhr/tune/<streamKey>` and the Xtream path form) — every playable URL in every format above ultimately resolves here. See [Stream Pipeline](stream-pipeline.md).
 
-All of them are gated by the same endpoint-credential check when you turn it on — see [Profile and Security Model](profile-and-security-model.md#two-independent-locks).
+All of them need a playback login, unless you turn that off — see [Profile and Security Model](profile-and-security-model.md#two-independent-locks).
 
 ## Observability
 

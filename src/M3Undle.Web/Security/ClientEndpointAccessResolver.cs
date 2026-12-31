@@ -13,7 +13,10 @@ internal sealed class ClientEndpointAccessResolver(
 {
     public async ValueTask<ClientAccessResolutionResult> ResolveAsync(HttpContext context, CancellationToken cancellationToken)
     {
-        var endpointSecurityEnabled = LoginAlwaysRequired.For(context) || await endpointSecurityService.IsEnabledAsync(cancellationToken);
+        var endpointSecurityEnabled = LoginAlwaysRequired.For(context)
+            || (HdhrSurface.Contains(context)
+                ? await endpointSecurityService.IsHdhrLoginRequiredAsync(cancellationToken)
+                : await endpointSecurityService.IsEnabledAsync(cancellationToken));
         if (!endpointSecurityEnabled)
         {
             var profileId = await profileResolver.ResolveActiveProfileIdAsync(preferredProfileId: null, cancellationToken);

@@ -33,7 +33,7 @@ Only the active (MAIN) profile shows Last Refresh/Next Refresh/Published in full
 The URLs your media players actually connect to, for the profile selected above:
 
 - **M3U Playlist** and **XMLTV Guide** — the standard endpoints, with a copy button. Non-active profiles get a `?profile=` query parameter appended automatically.
-- **Xtream** — shown only if Xtream compatibility is enabled; an **Unsecured** chip appears if endpoint credentials aren't enforced, meaning any username/password is accepted. Click through to **Settings → Security** to configure it.
+- **Xtream** — shown only if Xtream compatibility is enabled; an **Unsecured** chip appears if playback logins are not required, meaning any username and password is accepted. Click through to **Settings → Security** to configure it.
 - **HDHomeRun** — shown only if HDHomeRun emulation is enabled: friendly name, device ID, and whether SSDP discovery is on. Click through to the [HDHomeRun](../concepts/hdhomerun-compatibility.md) page for the full endpoint list.
 
 Each URL row can offer alternate copies (Docker-internal, external/reverse-proxy) when those base URLs are configured — see [Ports and Endpoints](../reference/ports-and-endpoints.md).

@@ -59,11 +59,11 @@ docker compose up -d
 
 After `docker compose up -d`:
 
-1. **Open `http://<host>:8080`.**
+1. **Open `http://<host>:8080`** and create your administrator with the setup code from `docker logs m3undle`.
 2. Select **Add Provider** and enter your IPTV source.
 3. Map the channels you want.
 4. Build and publish your first lineup.
-5. Only then connect Jellyfin, NextPVR, or another client to M3Undle.
+5. Create a login for each TV or app on the **Logins** page, and connect them with the addresses it shows.
 
 No provider credentials handy? Use the credential-free IPTV.org example in **[Add the First Provider](https://sydney-elvis.github.io/M3Undle/getting-started/add-first-provider/)** for a quick smoke test. See **[Install with Docker](https://sydney-elvis.github.io/M3Undle/getting-started/install-with-docker/)** and **[What M3Undle Does](https://sydney-elvis.github.io/M3Undle/getting-started/what-it-does/)** for the complete walkthrough.
 
@@ -101,7 +101,7 @@ Start here:
 
 ## Security notes
 
-M3Undle is designed for self-hosted use on a trusted network. For first-run testing, the web UI can run without authentication — before exposing it outside your LAN, enable UI authentication and endpoint security, and put it behind a reverse proxy or firewall rules you trust. See [Security](https://sydney-elvis.github.io/M3Undle/concepts/security/).
+M3Undle is designed for self-hosted use. The web UI and playback both need a password from the first start. Never open ports `8080` or `5004` to the internet; to play away from home, use the playback-only port. See [Security](https://sydney-elvis.github.io/M3Undle/concepts/security/).
 
 You are responsible for the sources you configure and for following the terms that apply to them.
 

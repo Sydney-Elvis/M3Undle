@@ -2,7 +2,7 @@
 
 Live IPTV sources misbehave: streams stall, connections drop, and some channels send corrupted data. M3Undle's job is to ride out as much of that as possible so your player never notices — and when a channel keeps misbehaving, to adapt automatically. This page explains what happens behind the scenes and where you can watch it or tune it.
 
-One honest note up front: M3Undle can switch a channel to a different source only **when someone starts watching**, and only to a backup you have assigned. Once a stream is playing, "failover" means a *fresh connection or a cleaner relay path for the same source*.
+M3Undle switches a channel to a different source only if you have assigned a backup to it. Without one, "failover" means a *fresh connection or a cleaner relay path for the same source*.
 
 ## When a channel does not start
 
@@ -12,7 +12,27 @@ The channel keeps its URL, number and guide. If a backup is already playing for 
 
 A channel without backups behaves as described in the rest of this page.
 
-## What happens when a stream stalls
+## When a source fails while you watch
+
+A channel with backups doesn't wait for the Reconnect Window. M3Undle gives the source a short chance to come back and then continues with the next one, on the same connection. You don't have to tune again.
+
+| What happens to the source | When the backup takes over |
+|---|---|
+| It is refused, or no longer exists | At once |
+| The connection breaks and doesn't come back | After about 4 seconds |
+| It stays connected but sends nothing | After about 8 seconds |
+| It drops 5 times in a minute | At the fifth drop |
+
+A channel that failed recently is cleaned up by FFmpeg, which first tries to reconnect by itself. Its backup then takes over after about 12 seconds, whatever happened to the source.
+
+- **Everyone watching the channel moves together** and shares one connection to the backup.
+- **Nobody moves back** when the first source recovers. The next tune, after everyone has left, starts with it again.
+- **If no source works**, the player is kept connected while M3Undle keeps trying all of them, for up to the Reconnect Window (75 seconds). HDHomeRun apps get no data meanwhile, so they may give up sooner.
+- **You may see a short glitch** at the switch, and the two providers may not be at the same moment of the program.
+
+**The backup needs the same video and audio format.** A player can't change from H.264 to HEVC, or from AAC to AC-3, in the middle of a stream. With a different format the stream ends, and the player starts the backup when it reconnects or you tune again. Browser playback (HLS) doesn't have this limit.
+
+## What happens when a stream without backups stalls
 
 1. **Detection.** If no data arrives from the provider for the **Stall Detection** period (default 30 seconds — shorter internal checks catch content gaps sooner), M3Undle treats the stream as stalled.
 2. **Retry.** M3Undle reconnects to the provider, retrying with gradually longer pauses, for up to the **Reconnect Window** (default 75 seconds). Your player stays connected the whole time — for stall-sensitive players like browsers, M3Undle sends harmless filler packets so the player doesn't give up during the gap.

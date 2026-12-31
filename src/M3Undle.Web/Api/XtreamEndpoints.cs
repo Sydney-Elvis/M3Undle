@@ -815,18 +815,21 @@ public static class XtreamEndpoints
                     return;
                 }
 
-                var attachment = await channelSessionManager.AttachAsync(
-                    resolved.SourceDescriptor, resolved.Candidates, context, cancellationToken);
-                var session = attachment.Session;
-                subscriber = attachment.Subscriber;
-                liveLease.TrackProgress(() => subscriber.BytesSent);
-                generatedHlsSessionManager.NotifyDirectClientActive(
-                    subscriber.RemoteIp,
-                    subscriber.UserAgent,
-                    session.SessionId,
-                    context.GetLogin());
-                await subscriber.Completion;
+                await channelSessionManager.PlayAsync(
+                    resolved.SourceDescriptor, resolved.Candidates, context, OnAttached, cancellationToken);
                 return;
+
+                // Runs again when a backup takes over.
+                void OnAttached(SourceAttachment attachment)
+                {
+                    subscriber = attachment.Subscriber;
+                    liveLease.TrackProgress(() => subscriber.BytesSent);
+                    generatedHlsSessionManager.NotifyDirectClientActive(
+                        subscriber.RemoteIp,
+                        subscriber.UserAgent,
+                        attachment.Session.SessionId,
+                        context.GetLogin());
+                }
             }
             catch (StreamAdmissionException ex)
             {
@@ -896,10 +899,14 @@ public static class XtreamEndpoints
 
         using (relaySlotReservation)
         {
-            await ServeDirectRelayAsync(
+            // Built from the login, not from the route values.
+            var segmentProxyBase = resolved.SourceDescriptor is null || urlPass is null
+                ? null
+                : $"{GetBaseUrl(context)}/hls/{Uri.EscapeDataString(access.Credential.Username)}/{Uri.EscapeDataString(urlPass)}/{Uri.EscapeDataString(streamKey)}/proxy";
+            await CompatibilityEndpoints.ServeDirectRelayAsync(
                 context, db, httpClientFactory, logger,
                 resolved.SourceDescriptor?.StreamUrl ?? entry.StreamUrl, entry.DisplayName,
-                resolved.SourceDescriptor?.ProviderId, relaySlotReservation, cancellationToken);
+                resolved.SourceDescriptor?.ProviderId, relaySlotReservation, hlsProxyService, segmentProxyBase, cancellationToken);
         }
     }
 
@@ -1257,68 +1264,6 @@ public static class XtreamEndpoints
         xtreamUser = Uri.EscapeDataString(rawUser);
         xtreamPass = Uri.EscapeDataString(rawPass);
         return true;
-    }
-
-    private static async Task ServeDirectRelayAsync(
-        HttpContext context,
-        ApplicationDbContext db,
-        IHttpClientFactory httpClientFactory,
-        ILogger logger,
-        string streamUrl,
-        string displayName,
-        string? providerId,
-        ChannelSessionManager.RelaySlotReservation? relaySlotReservation,
-        CancellationToken cancellationToken)
-    {
-        var access = context.GetResolvedClientAccess();
-        var profileProvider = await db.ProfileProviders
-            .AsNoTracking()
-            .Where(x => x.ProfileId == access.Binding.ActiveProfileId
-                        && x.Enabled
-                        && (providerId == null || x.ProviderId == providerId))
-            .OrderBy(x => x.Priority)
-            .FirstOrDefaultAsync(cancellationToken);
-
-        var provider = profileProvider is not null
-            ? await db.Providers.AsNoTracking()
-                .FirstOrDefaultAsync(x => x.ProviderId == profileProvider.ProviderId && x.Enabled, cancellationToken)
-            : null;
-
-        try
-        {
-            using var client = httpClientFactory.CreateClient("stream-relay");
-
-            if (provider is not null)
-            {
-                ProviderFetcher.ApplyHeadersFromJson(client, provider.HeadersJson);
-                if (!string.IsNullOrWhiteSpace(provider.UserAgent))
-                    client.DefaultRequestHeaders.UserAgent.ParseAdd(provider.UserAgent);
-            }
-
-            using var upstreamRequest = new HttpRequestMessage(HttpMethod.Get, streamUrl);
-            DirectRelayHttpHeaders.ApplyRequestHeaders(context.Request, upstreamRequest);
-            using var upstreamResponse = await client.SendAsync(
-                upstreamRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-
-            DirectRelayHttpHeaders.ApplyResponseHeaders(context.Response, upstreamResponse);
-
-            await using var upstreamStream = await upstreamResponse.Content.ReadAsStreamAsync(cancellationToken);
-            if (relaySlotReservation is not null)
-                await RelayByteCopier.CopyWithByteReportingAsync(
-                    upstreamStream, context.Response.Body, relaySlotReservation.ReportBytes, cancellationToken);
-            else
-                await upstreamStream.CopyToAsync(context.Response.Body, cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            logger.LogDebug("Xtream stream client disconnected: channel={Channel}", displayName);
-        }
-        catch (HttpRequestException ex)
-        {
-            logger.LogError(ex, "Xtream stream upstream request failed: channel={Channel}", displayName);
-            if (!context.Response.HasStarted)
-                context.Response.StatusCode = StatusCodes.Status502BadGateway;
-        }
     }
 
     // -------------------------------------------------------------------------
