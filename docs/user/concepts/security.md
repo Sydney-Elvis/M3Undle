@@ -26,6 +26,9 @@ Endpoint Credentials protects HDHomeRun too, even though the on-screen list does
 **I want both a UI login and secured client endpoints.**
 Do both steps above — they're independent switches, and turning on one does not turn on the other. This is the recommended setup for anything reachable outside a single trusted LAN.
 
+**I want to play away from home without exposing the web UI.**
+Use the playback-only port, and forward only that one or point your reverse proxy at it. See [Play Away From Home](../guides/play-away-from-home.md).
+
 **I forgot my admin password.**
 See the recovery steps in [Environment Variables → Authentication](../reference/environment-variables.md#optional-authentication).
 

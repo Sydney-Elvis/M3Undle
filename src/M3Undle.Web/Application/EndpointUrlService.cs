@@ -1,6 +1,8 @@
+using M3Undle.Web.Security;
+
 namespace M3Undle.Web.Application;
 
-public sealed class EndpointUrlService(EnvironmentVariableService env)
+public sealed class EndpointUrlService(EnvironmentVariableService env, PlaybackPort playbackPort)
 {
     private static readonly Lazy<ContainerInfo> _containerInfo
         = new(DetectContainerInfo, LazyThreadSafetyMode.ExecutionAndPublication);
@@ -8,6 +10,20 @@ public sealed class EndpointUrlService(EnvironmentVariableService env)
     public string? GetPublicBaseUrl() => NormalizeUrl(env.GetValue("M3UNDLE_PUBLIC_BASE_URL"));
     public string? GetDockerBaseUrl() => NormalizeUrl(env.GetValue("M3UNDLE_DOCKER_BASE_URL"));
     public string? GetExternalBaseUrl() => NormalizeUrl(env.GetValue("M3UNDLE_EXTERNAL_BASE_URL"));
+
+    /// <summary>The playback-only port, or null when it is off.</summary>
+    public int? PlaybackPortNumber => playbackPort.Port;
+
+    public string? GetConfiguredPlaybackBaseUrl() => NormalizeUrl(env.GetValue(PlaybackPort.BaseUrlVariable));
+
+    /// <summary>
+    /// The address devices use for the playback-only port, or null when it is off. Without a configured address this is
+    /// the host in the browser, which is wrong when the port is published under another number.
+    /// </summary>
+    public string? GetPlaybackBaseUrl(string browserBaseUrl)
+        => PlaybackPortNumber is not { } port
+            ? null
+            : GetConfiguredPlaybackBaseUrl() ?? $"http://{new Uri(browserBaseUrl).Host}:{port}";
 
     public bool IsPublicBaseUrlFromEnv => !string.IsNullOrWhiteSpace(env.GetValue("M3UNDLE_PUBLIC_BASE_URL"));
     public bool IsDockerBaseUrlFromEnv => !string.IsNullOrWhiteSpace(env.GetValue("M3UNDLE_DOCKER_BASE_URL"));

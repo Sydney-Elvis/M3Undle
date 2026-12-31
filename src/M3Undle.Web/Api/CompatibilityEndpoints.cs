@@ -29,10 +29,10 @@ public static class CompatibilityEndpoints
         WriteIndented = false,
     };
 
-    public static IEndpointRouteBuilder MapCompatibilityEndpoints(this IEndpointRouteBuilder app)
+    /// <summary>Playlist, guide and streams. With the Xtream addresses, this is all the playback-only port serves.</summary>
+    public static IEndpointRouteBuilder MapPlaybackEndpoints(this IEndpointRouteBuilder app)
     {
         var client = app.MapClientSurface();
-
         client.MapGet("m3u/m3undle.m3u", ServeM3uAsync);
         client.MapGet("xmltv/m3undle.xml", ServeXmltvAsync);
         client.MapGet("live/{streamKey}", ServeStreamAsync);
@@ -44,6 +44,19 @@ public static class CompatibilityEndpoints
         client.MapGet("series/{streamKey}", ServeStreamAsync);
         client.MapGet("series/{streamKey}/{*tail}", ServeStreamAsync);
         client.MapGet("stream/{streamKey}", ServeStreamAsync);
+        client.MapGet("hls/{streamKey}/index.m3u8", ServeExternalHlsManifestAsync);
+        client.MapGet("hls/{streamKey}/proxy", ServeHlsProxyAsync);
+        client.MapGet("hls/generated/{sessionId}/{*asset}", ServeGeneratedHlsAssetAsync);
+
+        return app;
+    }
+
+    public static IEndpointRouteBuilder MapCompatibilityEndpoints(this IEndpointRouteBuilder app)
+    {
+        app.MapPlaybackEndpoints();
+
+        // HDHomeRun tuning.
+        var client = app.MapClientSurface();
         client.MapGet("tune/{streamKey}", ServeStreamAsync);
         client.MapGet("tune/{streamKey}/{*tail}", ServeStreamAsync);
         client.MapGet("hdhr/tune/{streamKey}", ServeStreamAsync);
@@ -64,9 +77,6 @@ public static class CompatibilityEndpoints
         client.MapGet("auto/v{vchannel}", ServeHdhrAutoTuneByVChannelAsync);
         client.MapGet("auto/ch{channel}", ServeHdhrAutoTuneByChannelAsync);
         client.MapGet("auto/{channel}", ServeHdhrAutoTuneByChannelAsync);
-        client.MapGet("hls/{streamKey}/index.m3u8", ServeExternalHlsManifestAsync);
-        client.MapGet("hls/{streamKey}/proxy", ServeHlsProxyAsync);
-        client.MapGet("hls/generated/{sessionId}/{*asset}", ServeGeneratedHlsAssetAsync);
 
         // Internal relay: lets Generated HLS sessions read from the shared ring buffer instead
         // of opening a second provider connection. Protected by startup-generated secret header.
@@ -947,6 +957,7 @@ public static class CompatibilityEndpoints
         ChannelSessionManager channelSessionManager,
         LoginActivity loginActivity,
         string? u,
+        string? s,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(u))
@@ -1005,6 +1016,13 @@ public static class CompatibilityEndpoints
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
             await context.Response.WriteAsync("Unknown stream key.", cancellationToken);
+            return;
+        }
+
+        if (!hlsProxyService.IsIssued(upstreamUrl, s))
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await context.Response.WriteAsync("This address did not come from a playlist.", cancellationToken);
             return;
         }
 

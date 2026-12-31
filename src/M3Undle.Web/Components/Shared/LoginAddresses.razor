@@ -36,13 +36,17 @@
     [Parameter] public string? Password { get; set; }
     [Parameter] public bool ShowXtream { get; set; } = true;
 
-    private string BaseUrl => Nav.BaseUri.TrimEnd('/');
+    // The playback-only port needs a login whatever the settings, so it is the address that always works for one.
+    private string BrowserUrl => Nav.BaseUri.TrimEnd('/');
+    private string BaseUrl => Urls.GetPlaybackBaseUrl(BrowserUrl) ?? BrowserUrl;
     private string Playlist(string baseUrl) => LoginService.PlaylistAddress(baseUrl, Username, Password ?? StandIn);
     private string Guide(string baseUrl) => LoginService.GuideAddress(baseUrl, Username, Password ?? StandIn);
 
     private List<EndpointUrlVariant> Variants(Func<string, string> address)
     {
         var variants = new List<EndpointUrlVariant>();
+        if (BaseUrl != BrowserUrl)
+            variants.Add(new EndpointUrlVariant("Copy URL on the web UI's port", address(BrowserUrl)));
         if (Urls.GetDockerBaseUrl() is { } docker)
             variants.Add(new EndpointUrlVariant("Copy Docker URL", address(docker)));
         if (Urls.GetExternalBaseUrl() is { } external)

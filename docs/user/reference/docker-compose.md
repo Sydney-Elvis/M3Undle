@@ -70,9 +70,15 @@ To change the port the container listens on internally:
 
 ```yaml
 environment:
-  ASPNETCORE_HTTP_PORTS: "9090"
+  ASPNETCORE_URLS: "http://+:5004;http://+:9090"
 ports:
   - "9090:9090"
+healthcheck:
+  test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:9090/livez"]
 ```
 
-See [Environment Variables](environment-variables.md) for the full `ASPNETCORE_HTTP_PORTS` behavior and [HDHomeRun-Compatible Clients](../clients/hdhomerun-compatible-clients.md) if you're changing the HDHomeRun port specifically.
+The image's own health check uses `8080`, so it has to change too.
+
+To open a port for playback only, without the web UI, see [Play Away From Home](../guides/play-away-from-home.md). To put it behind Traefik, see [Use a Reverse Proxy](../guides/use-a-reverse-proxy.md).
+
+See [Environment Variables](environment-variables.md) for the full `ASPNETCORE_URLS` behavior and [HDHomeRun-Compatible Clients](../clients/hdhomerun-compatible-clients.md) if you're changing the HDHomeRun port specifically.

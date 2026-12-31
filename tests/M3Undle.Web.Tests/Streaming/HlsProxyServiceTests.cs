@@ -90,6 +90,13 @@ public sealed class HlsProxyServiceTests
         Assert.IsNotNull(rewritten);
         StringAssert.Contains(rewritten, "https://proxy.test/hls/key/proxy?username=user&password=pass&u=");
         Assert.IsFalse(rewritten.Contains("?username=user&password=pass?u=", StringComparison.Ordinal));
+
+        // Only an address from the playlist is accepted back.
+        var query = QueryHelpers.ParseQuery(new Uri(rewritten.Split('\n').First(x => x.StartsWith("https://proxy.test", StringComparison.Ordinal)).Trim()).Query);
+        Assert.IsTrue(service.IsIssued("https://upstream.test/segment.ts", query["s"]));
+        Assert.IsFalse(service.IsIssued("http://192.168.1.1/", query["s"]));
+        Assert.IsFalse(service.IsIssued("https://upstream.test/segment.ts", null));
+        Assert.IsFalse(service.IsIssued("https://upstream.test/segment.ts", ""));
     }
 
     [TestMethod]

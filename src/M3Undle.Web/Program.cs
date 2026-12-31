@@ -45,6 +45,9 @@ EnsureWebRootExists();
 
 var builder = WebApplication.CreateBuilder(args);
 var runtimePaths = RuntimePaths.Resolve(builder.Configuration, builder.Environment);
+var playbackPort = PlaybackPort.Read(new EnvironmentVariableService(Microsoft.Extensions.Logging.Abstractions.NullLogger<EnvironmentVariableService>.Instance));
+if (playbackPort.Port is not null)
+    builder.WebHost.UseUrls(playbackPort.ListenUrls(builder.Configuration));
 const string MediaSurfaceCorsPolicy = "MediaSurfaceCors";
 const string ApplicationSurfaceCorsPolicy = "ApplicationSurfaceCors";
 
@@ -171,6 +174,7 @@ builder.Services.AddScoped(sp =>
 builder.Services.AddSingleton<PlaylistParser>();
 builder.Services.AddSingleton<EnvironmentVariableService>();
 builder.Services.AddSingleton<EndpointUrlService>();
+builder.Services.AddSingleton(playbackPort);
 builder.Services.AddSingleton<SecretEncryptionService>();
 builder.Services.AddSingleton<DestructiveOperationLock>();
 builder.Services.AddScoped<SqliteBackupService>();
@@ -323,7 +327,6 @@ builder.Services.PostConfigure<GeneratedHlsOptions>(options =>
         dataDirectory: runtimePaths.DataDirectory,
         defaultRelativePath: "hls-work");
 });
-builder.Services.Configure<ReverseProxyOptions>(builder.Configuration.GetSection("M3Undle:ReverseProxy"));
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders =
@@ -332,8 +335,7 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
         ForwardedHeaders.XForwardedHost |
         ForwardedHeaders.XForwardedPrefix;
 
-    var proxyConfig = builder.Configuration.GetSection("M3Undle:ReverseProxy").Get<ReverseProxyOptions>()
-        ?? new ReverseProxyOptions();
+    var proxyConfig = ReverseProxyOptions.Read(builder.Configuration.GetSection("M3Undle:ReverseProxy"));
 
     options.ForwardLimit = proxyConfig.ForwardLimit;
 
@@ -581,6 +583,7 @@ await SeedAdminAccountIfNeededAsync(app.Services);
 
 // Configure the HTTP request pipeline.
 app.UseForwardedHeaders();
+app.UsePlaybackPort(MediaSurfaceCorsPolicy);
 
 if (app.Environment.IsDevelopment())
 {

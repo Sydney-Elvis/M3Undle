@@ -9,6 +9,7 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 ### Added
 
 - **A login for each TV or app.** Create them on the new **Logins** page. Each login opens one profile, so devices can have different channels at the same time. A login can be disabled on its own, shows when it was last used, and gives you the addresses to enter on the device. Logins only take effect while they are required, which is still off by default
+- **A playback-only port**, so TVs can play away from home while the web UI stays private. Set `M3UNDLE_PLAYBACK_PORT`, then forward only that port or point your reverse proxy at it. It serves playlists, guides and streams, always needs a login, and has no web UI, API or HDHomeRun. It is off until you set it. See the new guides *Play Away From Home* and *Use a Reverse Proxy*
 - **A stream limit for each login**, so a shared password can't use up all your streams. Set it on the login, or set a default for every login under Settings, Security. 0 is unlimited, and that is the default. A device over the limit is refused and the ones already playing go on. Xtream apps are told the login's limit
 - **The Logins page shows who is watching**: what each login is playing, on which app and address, the last stream it was refused, and where it was last used. The Streams page shows the login of each client
 - **Repeated wrong playback passwords are slowed down**, for that address and login only. A device that has signed in before keeps working
@@ -48,8 +49,17 @@ All notable changes to M3Undle are documented here. Newest release at the top.
 - Two devices with different logins behind one address no longer end each other's HLS stream
 - Several devices on different profiles no longer make M3Undle rebuild its Xtream IDs and channel index on every request
 
+### Fixed
+
+- **`M3Undle__ReverseProxy__TrustedProxies` and `TrustedNetworks` now work as documented**, as comma-separated lists. They were ignored, so behind an HTTPS proxy playlists contained `http://` addresses and every viewer had the proxy's address. An invalid value now stops startup with a message
+
+### Security
+
+- **The HLS proxy only fetches addresses that came from a playlist.** Anyone who could play a channel could make M3Undle fetch any other address, including pages on your home network
+
 ### Upgrade notes
 
+- Port `5004` serves the web UI as well as HDHomeRun, as it always has. Don't forward `5004` or `8080` to the internet
 - An existing playback username and password keep working and still follow the active profile. They are now managed on the **Logins** page
 - Live channels can get new numbers if their Auto-update group has the same name as a movie or series category
 - A profile can't be deleted while a login uses it

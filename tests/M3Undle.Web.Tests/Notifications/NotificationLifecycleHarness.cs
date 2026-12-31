@@ -132,7 +132,7 @@ internal sealed class NotificationLifecycleHarness : IAsyncDisposable
         services.AddLogging();
         services.AddSingleton<TimeProvider>(time);
         services.AddSingleton(envVars);
-        services.AddSingleton(new EndpointUrlService(envVars));
+        services.AddSingleton(new EndpointUrlService(envVars, new M3Undle.Web.Security.PlaybackPort(null)));
         services.AddSingleton(State);
         services.AddSingleton<IRefreshScheduleService>(Schedule);
         services.AddSingleton(new XmltvParser());

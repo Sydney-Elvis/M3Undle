@@ -86,7 +86,23 @@ Container health only confirms that the application started. Seeing channels and
 | Port | Purpose |
 |---|---|
 | `8080` | Web UI, M3U, XMLTV, Xtream, and general compatibility endpoints |
-| `5004` | HDHomeRun-compatible tuning |
+| `5004` | HDHomeRun-compatible tuning. Serves the web UI too |
+| `8090` | Optional. Playlists, guides and streams only, always behind a login. Off until you turn it on |
+
+Don't open `8080` or `5004` to the internet.
+
+To keep the web UI away from your TVs, or to play away from home, turn on the optional port. Add this to `compose.yaml` and run `docker compose up -d`:
+
+```yaml
+    ports:
+      - "5004:5004"
+      - "8080:8080"
+      - "8090:8090"
+    environment:
+      M3UNDLE_PLAYBACK_PORT: "8090"
+```
+
+Then create a login for each TV on the **Logins** page. See [Play Away From Home](../guides/play-away-from-home.md), or [Use a Reverse Proxy](../guides/use-a-reverse-proxy.md) for a short HTTPS address.
 
 Keep `5004:5004` published if you plan to use any HDHomeRun-compatible client (NextPVR, Jellyfin Live TV, Emby Live TV, Plex).
 
@@ -149,4 +165,4 @@ Database migrations run automatically on startup.
 
 **[Add the First Provider →](add-first-provider.md)**
 
-For advanced Docker options — authentication, HDHomeRun auto-discovery, reverse proxy networking, encryption key rotation, and the full environment variable reference — see [Reference > Environment Variables](../reference/environment-variables.md) and [Reference > Docker Compose](../reference/docker-compose.md).
+For advanced Docker options — authentication, HDHomeRun auto-discovery, encryption key rotation, and the full environment variable reference — see [Reference > Environment Variables](../reference/environment-variables.md) and [Reference > Docker Compose](../reference/docker-compose.md).

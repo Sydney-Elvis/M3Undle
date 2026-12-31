@@ -912,6 +912,7 @@ public static class XtreamEndpoints
         LoginActivity loginActivity,
         ILoggerFactory loggerFactory,
         string? u,
+        string? s,
         CancellationToken cancellationToken)
     {
         var logger = loggerFactory.CreateLogger("M3Undle.HlsProxy");
@@ -956,6 +957,12 @@ public static class XtreamEndpoints
             if (!resolved.IsSuccess || resolved.SourceDescriptor is null)
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            if (!hlsProxyService.IsIssued(upstreamUrl, s))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 return;
             }
 

@@ -5,6 +5,7 @@
 @using M3Undle.Web.Streaming.Observability
 @inject LoginService LoginStore
 @inject IEndpointSecurityService EndpointSecurity
+@inject EndpointUrlService Urls
 @inject ProfilesPageService ProfilesService
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
@@ -40,7 +41,14 @@ else
         <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Class="mb-4">
             <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="3" Wrap="Wrap.Wrap">
                 <div style="flex:1; min-width:260px;">
-                    <b>Logins are not required, so they have no effect yet.</b> Every device gets the active profile, whatever it signs in with.
+                    @if (Urls.PlaybackPortNumber is { } playbackPort)
+                    {
+                        <b>Logins are only required on the playback-only port (@playbackPort).</b> <text>On the other ports every device gets the active profile, whatever it signs in with.</text>
+                    }
+                    else
+                    {
+                        <b>Logins are not required, so they have no effect yet.</b> <text>Every device gets the active profile, whatever it signs in with.</text>
+                    }
                     Once they are required, a device without a login stops working, HDHomeRun clients included.
                 </div>
                 @if (_logins.Any(x => x.Enabled))

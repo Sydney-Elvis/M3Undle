@@ -69,7 +69,9 @@ Most stream proxy settings are managed from **Settings → Streaming**, and rest
 
 | Variable | Default | Description |
 |---|---|---|
-| `ASPNETCORE_HTTP_PORTS` | `5004;8080` | Ports the app listens on inside the container. `5004` is used for HDHomeRun-compatible tuning and `8080` for the web UI and general endpoints. |
+| `ASPNETCORE_URLS` | `http://+:5004;http://+:8080` | Ports the app listens on inside the container. `ASPNETCORE_HTTP_PORTS` has no effect while this is set, and the image sets it. `5004` is used for HDHomeRun-compatible tuning and `8080` for the web UI and general endpoints. |
+| `M3UNDLE_PLAYBACK_PORT` | *(unset)* | Extra port that serves only playlists, guides and streams, and always needs a login. Publish it in Docker too. It can't be a port the app already listens on. See [Play Away From Home](../guides/play-away-from-home.md). |
+| `M3UNDLE_PLAYBACK_BASE_URL` | *(unset)* | Address the Logins page shows for the playback-only port, for example `https://tv.example.com`. |
 | `M3Undle__Refresh__TimeoutMinutes` | `30` | Maximum time a single refresh or build run may take before it is cancelled |
 | `M3Undle__Refresh__StartupDelaySeconds` | `30` | Delay before first refresh after startup |
 | `M3Undle__Snapshot__RetentionCount` | `3` | Number of snapshots to retain |
@@ -113,8 +115,10 @@ Quick rule: if you're running Docker on a normal home server, don't add HDHR env
 
 ## Optional — Reverse Proxy
 
+See [Use a Reverse Proxy](../guides/use-a-reverse-proxy.md) for a full example.
+
 | Variable | Default | Description |
 |---|---|---|
-| `M3Undle__ReverseProxy__ForwardLimit` | `1` | Max entries to process from `X-Forwarded-*` headers. |
+| `M3Undle__ReverseProxy__ForwardLimit` | `1` | Max entries to process from `X-Forwarded-*` headers. Set it to the number of proxies in front of M3Undle, for example `2` for Cloudflare and Traefik. |
 | `M3Undle__ReverseProxy__TrustedProxies` | *(empty)* | Comma-separated list of trusted proxy IPs (e.g. `192.168.1.1`). Forwarded headers are only honored from these IPs, `TrustedNetworks`, or loopback. |
 | `M3Undle__ReverseProxy__TrustedNetworks` | *(empty)* | Comma-separated CIDR blocks (e.g. `10.0.0.0/8`). |

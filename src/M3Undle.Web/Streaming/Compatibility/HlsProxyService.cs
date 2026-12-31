@@ -1,4 +1,5 @@
 using M3Undle.Core.Net;
+using System.Security.Cryptography;
 using System.Text;
 using M3Undle.Web.Application;
 using M3Undle.Web.Data;
@@ -19,6 +20,19 @@ public sealed class HlsProxyService(
     HlsManifestRewriter manifestRewriter,
     ILogger<HlsProxyService> logger)
 {
+    private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
+
+    /// <summary>
+    /// True when this address came from a manifest that was rewritten here. Without this check a client could make the
+    /// server fetch any address, including ones on the home network.
+    /// </summary>
+    public bool IsIssued(string upstreamUrl, string? signature)
+        => signature is not null
+           && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(Sign(upstreamUrl)), Encoding.UTF8.GetBytes(signature));
+
+    private string Sign(string upstreamUrl)
+        => WebEncoders.Base64UrlEncode(HMACSHA256.HashData(_key, Encoding.UTF8.GetBytes(upstreamUrl)));
+
     /// <summary>
     /// Tries each URL in <paramref name="candidates"/> in order, fetching and rewriting the first
     /// that returns a valid M3U8 manifest.  Returns null if all candidates fail.
@@ -190,10 +204,10 @@ public sealed class HlsProxyService(
         }
     }
 
-    private static string BuildProxyUrl(string segmentProxyBaseUrl, string upstreamUri)
+    private string BuildProxyUrl(string segmentProxyBaseUrl, string upstreamUri)
     {
         var encoded = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(upstreamUri));
-        return QueryHelpers.AddQueryString(segmentProxyBaseUrl, "u", encoded);
+        return QueryHelpers.AddQueryString(segmentProxyBaseUrl, new Dictionary<string, string?> { ["u"] = encoded, ["s"] = Sign(upstreamUri) });
     }
 
     private async Task ApplyProviderHeadersAsync(HttpClient client, string? providerId, CancellationToken ct)

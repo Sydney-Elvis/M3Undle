@@ -11,12 +11,15 @@ services:
     ports:
       - "5004:5004"
       - "8080:8080"
+      # Playback only, without the web UI. Needs M3UNDLE_PLAYBACK_PORT below.
+      # - "8090:8090"
     env_file:
       - .env
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       TZ: UTC
       M3UNDLE_M3U_DIR: /m3u_data
+      # M3UNDLE_PLAYBACK_PORT: "8090"
     volumes:
       - ./data:/data
       - ./m3u_data:/m3u_data

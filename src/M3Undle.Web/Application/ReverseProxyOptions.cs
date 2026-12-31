@@ -21,4 +21,19 @@ public sealed class ReverseProxyOptions
     /// Defaults to 1 (only a single directly-connected proxy is trusted).
     /// </summary>
     public int ForwardLimit { get; set; } = 1;
+
+    /// <summary>
+    /// Reads the settings. The lists can be arrays, or one comma-separated value as in an environment variable, which
+    /// the configuration binder ignores for an array.
+    /// </summary>
+    public static ReverseProxyOptions Read(IConfiguration section) => new()
+    {
+        TrustedProxies = ReadList(section.GetSection(nameof(TrustedProxies))),
+        TrustedNetworks = ReadList(section.GetSection(nameof(TrustedNetworks))),
+        ForwardLimit = section.GetValue(nameof(ForwardLimit), 1),
+    };
+
+    private static string[] ReadList(IConfigurationSection section) =>
+        [.. section.GetChildren().Select(x => x.Value).Append(section.Value)
+            .SelectMany(x => x?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [])];
 }

@@ -44,7 +44,7 @@ internal sealed class XtreamPathCredentialFilter(
             return Results.Unauthorized();
         }
 
-        var securityEnabled = await endpointSecurityService.IsEnabledAsync(http.RequestAborted);
+        var securityEnabled = LoginAlwaysRequired.For(http) || await endpointSecurityService.IsEnabledAsync(http.RequestAborted);
 
         ResolvedClientAccess access;
 

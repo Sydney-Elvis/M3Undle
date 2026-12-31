@@ -884,6 +884,48 @@
                     the values shown here are read-only.
                 </MudText>
 
+                @* Playback-only port *@
+                <MudText Typo="Typo.subtitle1" Class="mb-1">Playback-only port</MudText>
+                <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-2">
+                    An extra port that serves only playlists, guides and streams, and always needs a login. The web UI, the API and
+                    HDHomeRun are not on it. To play away from home, forward this port or point your reverse proxy at it, and use no other. The other ports also serve the web UI.
+                </MudText>
+                @if (EndpointUrlService.PlaybackPortNumber is { } playbackPort)
+                {
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Class="mb-1">
+                        <MudText Typo="Typo.body2" Style="font-family:monospace;">@playbackPort</MudText>
+                        <MudChip T="string" Size="Size.Small" Color="Color.Info">from env</MudChip>
+                    </MudStack>
+                    @if (EndpointUrlService.GetConfiguredPlaybackBaseUrl() is { } playbackUrl)
+                    {
+                        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Class="mb-1">
+                            <MudText Typo="Typo.body2" Style="font-family:monospace;">@playbackUrl</MudText>
+                            <MudChip T="string" Size="Size.Small" Color="Color.Info">from env</MudChip>
+                        </MudStack>
+                        @if (playbackUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                        {
+                            <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mt-2">
+                                This address is not HTTPS, so logins are sent unencrypted. Use a reverse proxy with a certificate if your apps support it.
+                            </MudAlert>
+                        }
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-1">
+                            Logins show <code>@EndpointUrlService.GetPlaybackBaseUrl(Nav.BaseUri)</code>. Set <code>M3UNDLE_PLAYBACK_BASE_URL</code>
+                            if devices use another address or port.
+                        </MudText>
+                    }
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-1">
+                        Off. Set <code>M3UNDLE_PLAYBACK_PORT</code>, for example to 8090, publish that port in Docker, and restart.
+                    </MudText>
+                }
+
+                <MudDivider Class="my-4" />
+
                 @* Host / Public URL *@
                 <MudText Typo="Typo.subtitle1" Class="mb-1">Host / Public Base URL</MudText>
                 <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-2">

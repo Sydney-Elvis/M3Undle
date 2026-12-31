@@ -24,7 +24,7 @@ namespace M3Undle.Web.Tests.Authentication;
 [TestClass]
 public sealed class LoginTests
 {
-    private const string Password = "first-password";
+    internal const string Password = "first-password";
 
     [TestMethod]
     public async Task Create_NeedsAProfileAndAUsablePassword_AndAUniqueUsername()
@@ -376,7 +376,7 @@ public sealed class LoginTests
     }
 
     /// <summary>A device that keeps reading until it is disposed.</summary>
-    private sealed class Watching : IAsyncDisposable
+    internal sealed class Watching : IAsyncDisposable
     {
         private readonly HttpResponseMessage _response;
         private readonly CancellationTokenSource _stop = new();
@@ -423,7 +423,7 @@ public sealed class LoginTests
         }
     }
 
-    private sealed class App : WebApplicationFactory<Program>, IAsyncDisposable
+    internal sealed class App(int? playbackPort = null, string? trustedNetworks = null) : WebApplicationFactory<Program>, IAsyncDisposable
     {
         private readonly string _directory = Path.Combine(Path.GetTempPath(), $"m3undle-logins-{Guid.NewGuid():N}");
 
@@ -433,12 +433,14 @@ public sealed class LoginTests
             builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["M3Undle:Paths:DataDirectory"] = _directory,
+                ["M3Undle:ReverseProxy:TrustedNetworks"] = trustedNetworks,
             }));
             builder.ConfigureTestServices(services =>
             {
                 services.Remove(services.Single(x => x.ServiceType == typeof(DbContextOptions<ApplicationDbContext>)));
                 services.AddDbContext<ApplicationDbContext>(x => x.UseSqlite(WebApplicationFactoryTestCleanup.CreateSqliteConnectionString(_directory)));
                 services.AddHttpClient("stream-relay").ConfigurePrimaryHttpMessageHandler(() => new EndlessStream());
+                services.AddSingleton(new PlaybackPort(playbackPort));
             });
         }
 
@@ -499,7 +501,7 @@ public sealed class LoginTests
             return await scope.ServiceProvider.GetRequiredService<LoginService>().ListAsync(default);
         }
 
-        public async Task<Watching> WatchAsync(HttpClient client, string url) =>
+        internal async Task<Watching> WatchAsync(HttpClient client, string url) =>
             new(await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead));
 
         public async Task UseDbAsync(Func<ApplicationDbContext, Task> action)

@@ -81,8 +81,12 @@ These values control alternate URLs offered by dashboard and HDHomeRun copy acti
 
 For another container on the same Docker network, the page recommends a Compose service address such as `http://m3undle:8080`. For users behind a reverse proxy, configure the externally reachable HTTPS URL. If no override is set, M3Undle derives a URL from the browser or detected environment; verify that it is reachable from the client before copying it.
 
+## Playback-only port
+
+Set `M3UNDLE_PLAYBACK_PORT` to open an extra port for playlists, guides and streams only. It always needs a login, and the web UI, API and HDHomeRun are not on it. This is the only port to open to the internet, by forwarding it or through a reverse proxy. See [Play Away From Home](../guides/play-away-from-home.md).
+
 ## Port `5004`
 
-The documented, recommended default install (see [Install with Docker](../getting-started/install-with-docker.md)) publishes port `5004` specifically for HDHomeRun-style tuning, separate from `8080`. Some deployments don't publish `5004` at all — HDHomeRun HTTP endpoints still work on `8080` in that case, since the whole application listens on every port it's given, not just specific routes per port.
+The documented, recommended default install (see [Install with Docker](../getting-started/install-with-docker.md)) publishes port `5004` specifically for HDHomeRun-style tuning, separate from `8080`. Some deployments don't publish `5004` at all — HDHomeRun HTTP endpoints still work on `8080` in that case, since the whole application, web UI included, listens on every port it's given. The playback-only port is the one exception.
 
 Don't hard-code either port. Whatever your deployment's actual configuration is, the authoritative value is the **Discover JSON** URL shown on that instance's own **HDHomeRun** page — use that.

@@ -203,3 +203,11 @@ UI authentication and client endpoint authentication are independent:
 - Endpoint auth settings also carry the HDHomeRun `Virtual Tuner ID` used for tuner-slot ownership.
 - When endpoint auth is enabled, M3U/XMLTV/stream/HDHR endpoints require stateless username/password access (no redirects, no session-cookie requirements).
 - When endpoint auth is disabled, endpoint behavior remains open as before.
+
+### Playback-only port
+- `M3UNDLE_PLAYBACK_PORT` opens an extra port. Requests on it always need a login, whatever the endpoint auth setting is.
+- It serves `/m3u`, `/xmltv`, `/live`, `/movie`, `/vod`, `/series`, `/stream`, `/hls`, `player_api.php`, `get.php` and `xmltv.php`. Everything else is `404`, including the web UI, API, health checks and all HDHomeRun and `/tune` addresses.
+- The port of the connection decides, never the Host or forwarded headers.
+
+### HLS proxy addresses
+- `/hls/.../proxy` takes the upstream address in `u` and its signature in `s`. Only addresses M3Undle wrote into a playlist are signed; any other is refused with `403`. Signatures stop working when the app restarts.

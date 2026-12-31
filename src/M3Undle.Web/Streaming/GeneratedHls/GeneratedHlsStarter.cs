@@ -1,3 +1,4 @@
+using M3Undle.Web.Security;
 using M3Undle.Web.Streaming.Resolution;
 using M3Undle.Web.Streaming.Sessions;
 
@@ -56,8 +57,9 @@ public static class GeneratedHlsStarter
             if (parentSession is not null)
             {
                 var key = source.SessionKey;
+                var port = context.RequestServices.GetRequiredService<PlaybackPort>().InternalPort(context);
                 streamUrl =
-                    $"http://127.0.0.1:{context.Connection.LocalPort}/internal/relay/{Uri.EscapeDataString(key.ProviderId)}/{Uri.EscapeDataString(key.ProviderChannelId)}.ts";
+                    $"http://127.0.0.1:{port}/internal/relay/{Uri.EscapeDataString(key.ProviderId)}/{Uri.EscapeDataString(key.ProviderChannelId)}.ts";
                 relaySecret = context.RequestServices.GetRequiredService<InternalRelaySecretService>().Secret;
             }
 
